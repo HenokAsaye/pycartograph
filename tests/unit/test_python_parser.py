@@ -35,6 +35,12 @@ def test_parse_records_the_auth_example() -> None:
     assert extract.module_name == "src.api"
     assert _names(extract, "module") == ["src.api"]
     assert _names(extract, "function") == ["src.api.handle_request"]
+    module = extract.definitions[0]
+    function = extract.definitions[1]
+    assert (module.span.end_line, module.span.end_col) >= (
+        function.span.end_line,
+        function.span.end_col,
+    )
     assert extract.imports[0].module == "src.auth"
     assert extract.imports[0].name == "validate_token"
     assert extract.imports[0].level == 0
@@ -167,3 +173,255 @@ def test_parser_accepts_a_scanner_record(tmp_path: Path) -> None:
 
     assert extract.path == "src/auth.py"
     assert _names(extract, "function") == ["src.auth.validate_token"]
+
+
+def _calls(extract) -> list[tuple[str, str, str]]:
+    return [(call.caller_qualified_name, call.form, call.callee) for call in extract.calls]
+
+
+def test_module_names_cover_packages_and_windows_separators() -> None:
+    assert module_name_from_path("pkg/__main__.py") == "pkg.__main__"
+    assert module_name_from_path("src\\auth.py") == "src.auth"
+    assert module_name_from_path("pkg\\__init__.py") == "pkg"
+    assert module_name_from_path("./src/../pkg/auth.py") == "pkg.auth"
+    assert module_name_from_path(".py") == ".py"
+
+
+def test_empty_file_is_a_module_with_no_error() -> None:
+    extract = parse_source("empty.py", "")
+
+    assert extract.errors == ()
+    assert _names(extract, "module") == ["empty"]
+    assert extract.calls == ()
+    assert extract.imports == ()
+
+
+def test_imports_cover_several_names_and_import_inside_a_function() -> None:
+    text = """\
+import a, b as c
+from m import x, y as z
+from . import local
+
+def load():
+    import hidden
+    return hidden.go()
+"""
+    extract = parse_source("pkg/api.py", text)
+
+    assert [
+        (item.module, item.name, item.alias, item.level, item.holder_qualified_name)
+        for item in extract.imports
+    ] == [
+        ("a", None, None, 0, "pkg.api"),
+        ("b", None, "c", 0, "pkg.api"),
+        ("m", "x", None, 0, "pkg.api"),
+        ("m", "y", "z", 0, "pkg.api"),
+        (None, "local", None, 1, "pkg.api"),
+        ("hidden", None, None, 0, "pkg.api.load"),
+    ]
+    assert ("pkg.api.load", "attribute", "hidden.go") in _calls(extract)
+
+
+def test_each_imported_name_keeps_its_own_span() -> None:
+    text = """\
+import alpha, beta as b
+from pkg import (
+    x,
+    y as z,
+)
+"""
+    extract = parse_source("mod.py", text)
+    recorded = [
+        (item.name or item.module, item.span.start_line, item.span.start_col, item.span.end_col)
+        for item in extract.imports
+    ]
+
+    assert recorded == [
+        ("alpha", 1, 7, 12),
+        ("beta", 1, 14, 23),
+        ("x", 3, 4, 5),
+        ("y", 4, 4, 10),
+    ]
+
+
+def test_form_feed_stays_on_the_same_line_as_the_module() -> None:
+    extract = parse_source("mod.py", "def f():\n    pass\f\n")
+    module = extract.definitions[0]
+    function = next(item for item in extract.definitions if item.kind == "function")
+
+    assert module.span.end_line == function.span.end_line == 2
+    assert module.span.end_col == len("    pass\f")
+
+
+def test_bare_decorators_annotations_and_type_bounds_are_calls() -> None:
+    text = """\
+@deco
+@a.b.c
+def f[T: bound()](value: helper(), /) -> ret():
+    pass
+
+class Box(Base, metaclass=Meta):
+    @property
+    def value(self):
+        return 1
+"""
+    extract = parse_source("mod.py", text)
+    function = next(item for item in extract.definitions if item.name == "f")
+    box = next(item for item in extract.definitions if item.name == "Box")
+
+    assert function.span.start_line == 1
+    assert function.is_async is False
+    assert ("mod", "name", "deco") in _calls(extract)
+    assert ("mod", "attribute", "a.b.c") in _calls(extract)
+    assert ("mod", "name", "bound") in _calls(extract)
+    assert ("mod", "name", "helper") in _calls(extract)
+    assert ("mod", "name", "ret") in _calls(extract)
+    assert box.bases == ("Base",)
+    assert box.keywords == ("metaclass=Meta",)
+    assert box.span.start_line == 6
+    assert ("mod.Box", "name", "property") in _calls(extract)
+
+
+def test_async_nested_classes_and_repeated_names() -> None:
+    text = """\
+async def main():
+    await helper()
+
+class Outer:
+    class Inner(Base):
+        def m(self):
+            self.n()
+
+def f():
+    pass
+
+def f():
+    a.b.c()
+    super().method()
+"""
+    extract = parse_source("pkg/mod.py", text)
+    main = next(item for item in extract.definitions if item.name == "main")
+    method = next(item for item in extract.definitions if item.qualified_name.endswith(".m"))
+    functions = [item for item in extract.definitions if item.name == "f"]
+
+    assert main.is_async is True
+    assert main.kind == "function"
+    assert method.kind == "method"
+    assert method.qualified_name == "pkg.mod.Outer.Inner.m"
+    assert len(functions) == 2
+    assert functions[0].span.start_line != functions[1].span.start_line
+    assert ("pkg.mod.f", "attribute", "a.b.c") in _calls(extract)
+    assert ("pkg.mod.f", "other", "super().method") in _calls(extract)
+    assert ("pkg.mod.f", "name", "super") in _calls(extract)
+
+
+def test_calls_inside_strings_matches_and_assignments_stay_with_the_function() -> None:
+    text = """\
+def f(items):
+    if (flag := ready()):
+        pass
+    label = f"{format(items)}"
+    match items:
+        case _:
+            helper()
+    return [render(item) for item in items]
+"""
+    extract = parse_source("mod.py", text)
+    callees = [call.callee for call in extract.calls]
+
+    assert callees == ["ready", "format", "helper", "render"]
+    assert {call.caller_qualified_name for call in extract.calls} == {"mod.f"}
+
+
+def test_unicode_names_and_non_syntax_failures_do_not_raise() -> None:
+    named = parse_source("mod.py", "def naïve():\n    return 1\n")
+    assert _names(named, "function") == ["mod.naïve"]
+
+    broken = parse_source("mod.py", "\x00")
+    assert broken.definitions == ()
+    assert broken.errors[0].message
+
+    indented = parse_source("mod.py", "def f():\npass\n")
+    assert indented.errors[0].line == 2
+    assert indented.errors[0].column == 0
+
+
+def test_deeply_nested_source_is_reported_instead_of_raising(monkeypatch) -> None:
+    expression = "0"
+    for _ in range(400):
+        expression = f"({expression})"
+    extract = parse_source("mod.py", f"value = {expression}\n")
+
+    assert extract.definitions == ()
+    assert extract.errors[0].message == "too many nested parentheses"
+
+    from changegraph.parsing import python_parser
+
+    def _too_deep(self, node) -> None:
+        raise RecursionError
+
+    monkeypatch.setattr(python_parser._Extractor, "visit", _too_deep)
+    nested = parse_source("mod.py", "value = 1\n")
+
+    assert nested.definitions == ()
+    assert nested.errors[0].message == "source is nested too deeply to parse"
+
+    def _reject(*args, **kwargs):
+        raise ValueError("source code string cannot contain null bytes")
+
+    monkeypatch.setattr(python_parser.ast, "parse", _reject)
+    rejected = parse_source("mod.py", "value = 1\n")
+
+    assert rejected.definitions == ()
+    assert rejected.errors[0].message == "source code string cannot contain null bytes"
+
+
+def test_leading_bom_is_ignored_and_signature_calls_stay_outside() -> None:
+    text = """\
+\ufeff#!/usr/bin/env python3
+class C(*bases, metaclass=Meta(), **extra()):
+    @bare
+    def m(self, x: helper() = fallback()) -> ret():
+        body()
+"""
+    extract = parse_source("mod.py", text)
+    method = next(item for item in extract.definitions if item.name == "m")
+    box = next(item for item in extract.definitions if item.name == "C")
+
+    assert extract.errors == ()
+    assert method.kind == "method"
+    assert method.span.start_line == 3
+    assert box.bases == ("*bases",)
+    assert box.keywords == ("metaclass=Meta()", "**extra()")
+    assert [call.callee for call in extract.calls] == [
+        "Meta",
+        "extra",
+        "bare",
+        "fallback",
+        "helper",
+        "ret",
+        "body",
+    ]
+    assert [call.caller_qualified_name for call in extract.calls] == [
+        "mod",
+        "mod",
+        "mod.C",
+        "mod.C",
+        "mod.C",
+        "mod.C",
+        "mod.C.m",
+    ]
+
+
+def test_long_chains_do_not_drop_the_module() -> None:
+    names = ["obj", *(f"a{index}" for index in range(1500))]
+    added = "+".join(["1"] * 1500) + "+tail()"
+    text = f"def f():\n    return {'.'.join(names)}()\n    return {added}\n"
+    extract = parse_source("mod.py", text)
+
+    assert extract.errors == ()
+    assert _names(extract, "function") == ["mod.f"]
+    assert [(call.form, call.callee) for call in extract.calls] == [
+        ("attribute", ".".join(names)),
+        ("name", "tail"),
+    ]
