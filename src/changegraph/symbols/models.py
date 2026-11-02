@@ -30,7 +30,6 @@ class Definition:
 
 @dataclass(frozen=True, slots=True)
 class ImportRef:
-
     module: str | None
     name: str | None
     alias: str | None
