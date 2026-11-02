@@ -1,0 +1,242 @@
+"""Graph tests pass extracts and resolution records. They do not resolve names."""
+
+import json
+
+import pytest
+
+from changegraph.graph import GraphError, build_graph, from_json, to_json
+from changegraph.parsing import parse_source
+from changegraph.symbols.models import (
+    Definition,
+    ModuleExtract,
+    Resolution,
+    SourceSpan,
+    SymbolRef,
+)
+
+
+def _ref(definition: Definition) -> SymbolRef:
+    span = definition.span
+    return SymbolRef(definition.qualified_name, span.path, span.start_line, span.start_col)
+
+
+def _definition(extract: ModuleExtract, name: str) -> Definition:
+    return next(item for item in extract.definitions if item.name == name)
+
+
+def test_function_id_matches_the_documented_form() -> None:
+    extract = parse_source("src/auth.py", "def validate_token(token):\n    return token\n")
+
+    graph = build_graph([extract])
+
+    assert [node.id for node in graph.nodes] == [
+        "src.auth::module::src.auth",
+        "src.auth::function::validate_token",
+    ]
+    edge = graph.edges[0]
+    assert edge.kind == "CONTAINS"
+    assert edge.source_id == "src.auth::module::src.auth"
+    assert edge.target_id == "src.auth::function::validate_token"
+    assert edge.evidence.method == "syntax"
+    assert edge.evidence.state == "resolved"
+    assert graph.edges_to("src.auth::function::validate_token") == (edge,)
+
+
+def test_nesting_uses_contains_and_leaves_calls_unresolved() -> None:
+    text = """\
+class Token(Base):
+    async def validate(self):
+        def inner():
+            helper()
+        return inner
+"""
+    extract = parse_source("src/auth.py", text)
+
+    graph = build_graph([extract])
+    method = graph.node("src.auth::method::Token.validate")
+    inner = graph.node("src.auth::function::Token.validate.inner")
+
+    assert method is not None and method.is_async is True
+    assert inner is not None and inner.kind == "function"
+    assert [(edge.source_id, edge.target_id) for edge in graph.edges] == [
+        ("src.auth::module::src.auth", "src.auth::class::Token"),
+        ("src.auth::class::Token", "src.auth::method::Token.validate"),
+        ("src.auth::method::Token.validate", "src.auth::function::Token.validate.inner"),
+    ]
+    assert graph.edges_from("src.auth::class::Token", kind="INHERITS") == ()
+    assert graph.edges_from("src.auth::function::Token.validate.inner", kind="CALLS") == ()
+
+
+def test_duplicate_names_keep_separate_nodes() -> None:
+    extract = parse_source("mod.py", "def f():\n    pass\n\ndef f():\n    pass\n")
+
+    graph = build_graph([extract])
+    functions = [node for node in graph.nodes if node.kind == "function"]
+
+    assert [node.id for node in functions] == ["mod::function::f", "mod::function::f@4:0"]
+    assert len(graph.nodes_named("mod.f")) == 2
+
+
+def test_same_module_name_from_two_paths_does_not_collapse() -> None:
+    first = parse_source("a.py", "def f():\n    pass\n")
+    second = parse_source("pkg/../a.py", "def f():\n    pass\n")
+
+    graph = build_graph([first, second])
+
+    assert [node.id for node in graph.nodes if node.kind == "function"] == [
+        "a::function::f",
+        "a::function::f@1:0",
+    ]
+
+
+def test_resolution_records_become_edges() -> None:
+    auth = parse_source("src/auth.py", "def validate_token(token):\n    return token\n")
+    api = parse_source(
+        "src/api.py",
+        "from src.auth import validate_token\n"
+        "\n"
+        "def handle_request(token):\n"
+        "    return validate_token(token)\n",
+    )
+    ambiguous = parse_source(
+        "mod.py",
+        "def alpha():\n    pass\n\ndef beta():\n    pass\n\ndef run():\n    helper()\n",
+    )
+    box = parse_source("shapes.py", "class Box(Base):\n    pass\n")
+    token = _definition(auth, "validate_token")
+    handle = _definition(api, "handle_request")
+    alpha = _definition(ambiguous, "alpha")
+    beta = _definition(ambiguous, "beta")
+    run = _definition(ambiguous, "run")
+    resolutions = (
+        Resolution(
+            "import",
+            _ref(api.definitions[0]),
+            (_ref(token),),
+            "resolved",
+            "import",
+            api.path,
+            1,
+        ),
+        Resolution(
+            "call",
+            _ref(handle),
+            (_ref(token),),
+            "resolved",
+            "imported-name",
+            api.path,
+            4,
+        ),
+        Resolution(
+            "call",
+            _ref(run),
+            (_ref(alpha), _ref(beta)),
+            "candidate",
+            "ambiguous-name",
+            ambiguous.path,
+            8,
+            "helper matches alpha and beta",
+        ),
+        Resolution(
+            "inherits",
+            _ref(_definition(box, "Box")),
+            (),
+            "unresolved",
+            "unknown-base",
+            box.path,
+            1,
+        ),
+    )
+
+    graph = build_graph([auth, api, ambiguous, box], resolutions)
+    call = graph.edges_from("src.api::function::handle_request", kind="CALLS")[0]
+    candidates = graph.edges_from("mod::function::run", kind="CALLS")[0]
+    inherits = graph.edges_from("shapes::class::Box", kind="INHERITS")[0]
+
+    assert [node.path for node in graph.nodes[:2]] == ["mod.py", "mod.py"]
+    imported = graph.edges_from("src.api::module::src.api", kind="IMPORTS")[0]
+    assert imported.target_id == "src.auth::function::validate_token"
+    assert imported.evidence.line == 1
+    assert call.target_id == "src.auth::function::validate_token"
+    assert call.evidence.method == "imported-name"
+    assert call.evidence.line == 4
+    assert graph.edges_to("src.auth::function::validate_token", kind="CALLS") == (call,)
+    assert candidates.target_id is None
+    assert candidates.candidate_ids == ("mod::function::alpha", "mod::function::beta")
+    assert candidates.evidence.state == "candidate"
+    assert candidates.evidence.detail == "helper matches alpha and beta"
+    assert graph.edges_to("mod::function::alpha", kind="CALLS") == (candidates,)
+    assert graph.edges_to("mod::function::beta", kind="CALLS") == (candidates,)
+    assert inherits.target_id is None
+    assert inherits.candidate_ids == ()
+    assert inherits.evidence.state == "unresolved"
+    stats = graph.stats()
+    assert stats.edges_by_state == (("candidate", 1), ("resolved", 8), ("unresolved", 1))
+
+
+def test_bad_resolutions_and_containers_are_rejected() -> None:
+    extract = parse_source("mod.py", "def alpha():\n    pass\n\ndef beta():\n    pass\n")
+    alpha = _ref(_definition(extract, "alpha"))
+    beta = _ref(_definition(extract, "beta"))
+    missing = SymbolRef("mod.missing", "mod.py", 1, 0)
+
+    with pytest.raises(GraphError, match="one target"):
+        build_graph(
+            [extract],
+            [Resolution("call", alpha, (alpha, beta), "resolved", "guess", "mod.py", 1)],
+        )
+    with pytest.raises(GraphError, match="must not name a target"):
+        build_graph(
+            [extract],
+            [Resolution("call", alpha, (beta,), "unresolved", "guess", "mod.py", 1)],
+        )
+    with pytest.raises(GraphError, match="unknown symbol"):
+        build_graph(
+            [extract],
+            [Resolution("call", alpha, (missing,), "resolved", "guess", "mod.py", 1)],
+        )
+
+    span = SourceSpan("mod.py", 1, 0, 1, 10)
+    broken = ModuleExtract(
+        "mod.py",
+        "mod",
+        (
+            Definition("module", "mod", "mod", span, None),
+            Definition("function", "f", "mod.f", span, "missing.Parent"),
+        ),
+        (),
+        (),
+        (),
+    )
+    with pytest.raises(GraphError, match="no container"):
+        build_graph([broken])
+
+
+def test_syntax_error_extract_adds_no_nodes() -> None:
+    graph = build_graph([parse_source("bad.py", "def (\n")])
+
+    assert graph.nodes == ()
+    assert graph.edges == ()
+
+
+def test_json_round_trip_keeps_evidence() -> None:
+    extract = parse_source("src/auth.py", "def validate_token(token):\n    return token\n")
+    graph = build_graph([extract])
+
+    restored = from_json(to_json(graph))
+
+    assert restored == graph
+    assert restored.stats().node_count == 2
+
+
+def test_json_rejects_a_broken_graph() -> None:
+    extract = parse_source("mod.py", "def f():\n    pass\n")
+    payload = json.loads(to_json(build_graph([extract])))
+    payload["edges"][0]["target_id"] = "missing"
+
+    with pytest.raises(GraphError, match="edge target does not exist"):
+        from_json(json.dumps(payload))
+    with pytest.raises(GraphError, match="unsupported graph version"):
+        from_json('{"version": 2, "nodes": [], "edges": []}')
+    with pytest.raises(GraphError, match="not valid"):
+        from_json("{")
