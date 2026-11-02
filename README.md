@@ -2,7 +2,7 @@
 
 CodeGraph is a local-first Python library that turns a Python repository into a typed program graph and uses it to report which symbols a source change may affect. It analyzes source with `ast` and never imports or executes the repository it reads.
 
-The package layout is in place. The repository scanner is the first stage with behavior; it discovers a project root and returns source files for the parser. Later stages are still boundaries only.
+The repository scanner, the Python parser, and the graph builder are implemented. The resolver, impact analysis, Git integration, and the public `Project` facade are still boundaries.
 
 ## Layout
 
