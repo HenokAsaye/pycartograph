@@ -1,7 +1,8 @@
 """Cross-file symbol resolver.
 
 Input:  every module extract in the repository.
-Output: a symbol index and a resolution result for each import, call, and base class.
+Output: a symbol index and one ``Resolution`` from ``symbols.models`` for each
+        import, call, and base class.
 
 Responsibilities:
     - Index modules and definitions by qualified name.

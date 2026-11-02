@@ -44,18 +44,18 @@ The scanner is split so the walk does not own Python's names or the records it r
 
 ## Parser
 
-`parse_source(relative_path, text)` reads one scanner record and returns a `ModuleExtract`. The module name comes from the path: `src/auth.py` is `src.auth`, and `src/pkg/__init__.py` is `src.pkg`. The extract contains the module itself, its classes, functions, and methods, each with a qualified name and a source span. A function directly inside a class is a method. A function inside a method stays a function.
+`parse_source(relative_path, text)` reads one scanner record and returns a `ModuleExtract`. The module name comes from the path: `src/auth.py` is `src.auth`, and `src/pkg/__init__.py` is `src.pkg`. Backslashes count as separators, and `.` and `..` segments are collapsed. A leading byte-order mark is ignored. The extract contains the module itself, its classes, functions, and methods, each with a qualified name and a source span. A function directly inside a class is a method. A function inside a method stays a function.
 
-Imports and calls are stored as written. `from .auth import validate_token as vt` keeps the relative level and the alias. `validate_token()` is a name call, `self.validate()` is an attribute call, and `funcs[0]()` is recorded as other. Decorator calls and default-argument calls belong to the enclosing scope, because that is where Python evaluates them. The parser does not choose a target for any of these names.
+Imports and calls are stored as written. An import also records the module, class, or function it sits inside, and each imported name keeps its own span. The module span counts a line only at a Python line break, so a form feed stays on its line. `from .auth import validate_token as vt` keeps the relative level and the alias. `validate_token()` is a name call, `self.validate()` is an attribute call, and `funcs[0]()` is recorded as other. A bare decorator such as `@deco` is recorded as a call in the enclosing scope, because Python calls it with the definition. Calls in defaults, annotations, and type-parameter bounds are recorded in that same enclosing scope. A class keeps its base expressions and keywords such as `metaclass=Meta` and `**extra`. A definition span starts at its first decorator. The parser does not choose a target for any of these names.
 
-`ast.parse` stops at the first syntax error. That error is returned on the extract, the definitions stay empty, and parsing the next file continues.
+`ast.parse` stops at the first syntax error. That error is returned on the extract, the definitions stay empty, and parsing the next file continues. A source string Python rejects before building a tree, including one nested too deeply to parse, is returned the same way, as a parse error, instead of crashing the scan.
 
 The intermediate models live in two places:
 
-- `symbols/models.py` holds what the parser extracts: definitions, imports, call sites, and parse errors. The resolver will add resolution results later.
+- `symbols/models.py` holds the parser extract and the `Resolution` records the graph builder consumes. A resolution names the definition that contains a reference, the targets, and whether that reference is resolved, a candidate, or unresolved. The resolver fills those records. The builder does not invent them.
 - `graph/models.py` holds the graph: nodes, edges, evidence, and their kinds.
 
-Keeping these separate lets the resolver be tested on hand-written extracts and impact analysis be tested on hand-built graphs.
+Keeping these separate lets the resolver be tested on hand-written extracts and the graph builder be tested on extracts plus resolution records.
 
 ## Dependency rules
 
@@ -77,18 +77,22 @@ Imports point down the pipeline. A module may only import what is listed for it.
 
 No core subpackage imports `project` or `cli`. A future research layer reads serialized graphs and is never imported by the core, so the deterministic pipeline has no machine-learning dependency.
 
-## Graph model
+## Graph
 
-Node kinds are `MODULE`, `CLASS`, `FUNCTION`, and `METHOD`. Node ids are stable within a repository and take the form `module.path::kind::qualified.name`, for example `src.auth::function::validate_token`.
+`build_graph(extracts, resolutions)` turns module extracts into a program graph. Every definition becomes a node. The id is `module.path::kind::name`, and the kind word is the same one the parser uses: `src.auth::function::validate_token`, `src.auth::method::Token.validate`, and `src.auth::module::src.auth`. A later definition with the same id keeps its own node. The id gains `@line:column`, and if that is still taken, the file path. Nodes are ordered by file, then by source position.
 
-Edge kinds are `CONTAINS`, `IMPORTS`, `CALLS`, and `INHERITS`. Edges are directed from the dependent symbol to the symbol it depends on: a `CALLS` edge from `handle_request` to `validate_token` means `handle_request` calls `validate_token`. Impact analysis therefore walks edges in reverse.
+A `CONTAINS` edge runs from a module, class, or function to each definition nested directly inside it. The parent name and the source span pick the container, so two classes with the same name stay distinct. `IMPORTS`, `CALLS`, and `INHERITS` edges are copied from resolution records, in the order those records were given. The builder does not read a call and choose a target.
 
-Every edge carries evidence: file, line, resolution method, and resolution state.
+Every edge carries evidence: file, line, method, state, and an optional detail. A resolved edge has one target. A candidate edge has one or more targets and no single winner. An unresolved edge names the reference and has no target. Those edges stay in the graph.
+
+`CALLS`, `IMPORTS`, and `INHERITS` point from the dependent symbol to the symbol it depends on. A `CALLS` edge from `handle_request` to `validate_token` means `handle_request` calls `validate_token`. Impact analysis walks those edges in reverse. `CONTAINS` points from the container to the definition inside it.
+
+The graph is a custom structure with lookup by id, by qualified name, and in either direction. NetworkX is not a dependency. The core has no runtime libraries, and every edge has to carry evidence. `to_json` and `from_json` write version 1 of this structure and read it back. Loading checks that every endpoint exists.
 
 | State | Meaning |
 |---|---|
 | Resolved | One target was identified from static evidence |
-| Candidate | Several plausible targets; none established uniquely |
+| Candidate | One or more plausible targets; none established uniquely |
 | Unresolved | A reference was recognized but no reliable target found |
 
 Candidate and unresolved references stay in the graph so reports can show uncertainty instead of hiding it.

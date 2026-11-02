@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import ast
-from pathlib import PurePosixPath
+from typing import Any
 
 from changegraph.symbols.models import (
     CallForm,
@@ -14,47 +14,56 @@ from changegraph.symbols.models import (
     SourceSpan,
 )
 
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
+_Scoped = ast.ClassDef | _Function
+
 
 def module_name_from_path(relative_path: str) -> str:
-    path = PurePosixPath(relative_path)
-    if path.name == "__init__.py":
-        if path.parent.parts == ():
+    parts: list[str] = []
+    for part in relative_path.replace("\\", "/").split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(part)
+    if not parts:
+        return ""
+    filename = parts[-1]
+    if filename == "__init__.py":
+        parts.pop()
+        if not parts:
             return "__init__"
-        return ".".join(path.parent.parts)
-    if path.suffix == ".py":
-        path = path.with_suffix("")
-    return ".".join(path.parts)
+        return ".".join(parts)
+    if filename.endswith(".py"):
+        stem = filename[:-3]
+        parts[-1] = stem or filename
+    return ".".join(parts)
 
 
 def parse_source(relative_path: str, text: str) -> ModuleExtract:
-
+    if text.startswith("\ufeff"):
+        text = text[1:]
     module_name = module_name_from_path(relative_path)
     try:
         tree = ast.parse(text, filename=relative_path)
     except SyntaxError as exc:
-        column = None if exc.offset is None else exc.offset - 1
-        return ModuleExtract(
-            path=relative_path,
-            module_name=module_name,
-            definitions=(),
-            imports=(),
-            calls=(),
-            errors=(
-                ParseError(
-                    path=relative_path,
-                    message=exc.msg,
-                    line=exc.lineno,
-                    column=column,
-                ),
-            ),
-        )
+        return _failed_extract(relative_path, module_name, exc)
+    except ValueError as exc:
+        return _failed_message(relative_path, module_name, str(exc))
+    except RecursionError:
+        return _nested_too_deep(relative_path, module_name)
 
     extractor = _Extractor(relative_path, module_name, text)
-    extractor.visit(tree)
+    try:
+        extractor.visit(tree)
+    except RecursionError:
+        return _nested_too_deep(relative_path, module_name)
     return extractor.result()
 
 
-class _Extractor(ast.NodeVisitor):
+class _Extractor:
     def __init__(self, path: str, module_name: str, text: str) -> None:
         self.path = path
         self.module_name = module_name
@@ -74,76 +83,137 @@ class _Extractor(ast.NodeVisitor):
             errors=(),
         )
 
-    def visit_Module(self, node: ast.Module) -> None:
+    def visit(self, node: ast.AST) -> None:
+        work: list[ast.AST | tuple[Any, ...]] = [node]
+        while work:
+            item = work.pop()
+            if isinstance(item, tuple):
+                self._apply(item)
+            else:
+                self._dispatch(item, work)
+
+    def _apply(self, step: tuple[Any, ...]) -> None:
+        tag = step[0]
+        if tag == "pop":
+            self.stack.pop()
+        elif tag == "bare":
+            self._record_bare_decorator(step[1])
+        elif tag == "class":
+            self._define_class(step[1])
+        elif tag == "function":
+            self._define_function(step[1], is_async=step[2])
+
+    def _dispatch(self, node: ast.AST, work: list[ast.AST | tuple[Any, ...]]) -> None:
+        if isinstance(node, ast.Module):
+            self._queue_module(node, work)
+        elif isinstance(node, ast.ClassDef):
+            self._queue_class(node, work)
+        elif isinstance(node, ast.FunctionDef):
+            self._queue_function(node, work, is_async=False)
+        elif isinstance(node, ast.AsyncFunctionDef):
+            self._queue_function(node, work, is_async=True)
+        elif isinstance(node, ast.Import):
+            self._record_import(node)
+        elif isinstance(node, ast.ImportFrom):
+            self._record_import_from(node)
+        elif isinstance(node, ast.Call):
+            self._record_call(node)
+            _queue_children(node, work)
+        elif isinstance(node, ast.Attribute):
+            current = node.value
+            while isinstance(current, ast.Attribute):
+                current = current.value
+            work.append(current)
+        else:
+            _queue_children(node, work)
+
+    def _queue_module(self, node: ast.Module, work: list[ast.AST | tuple[Any, ...]]) -> None:
         self.definitions.append(
             Definition(
                 kind="module",
                 name=_module_short_name(self.module_name),
                 qualified_name=self.module_name,
-                span=_module_span(self.path, node, self.text),
+                span=_module_span(self.path, self.text),
                 parent=None,
             )
         )
-        for statement in node.body:
-            self.visit(statement)
+        _queue_nodes(node.body, work)
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        for decorator in node.decorator_list:
-            self.visit(decorator)
-        for base in node.bases:
-            self.visit(base)
-        for keyword in node.keywords:
-            self.visit(keyword.value)
+    def _queue_class(self, node: ast.ClassDef, work: list[ast.AST | tuple[Any, ...]]) -> None:
+        work.append(("pop",))
+        _queue_nodes(node.body, work)
+        work.append(("class", node))
+        _queue_nodes(getattr(node, "type_params", ()), work)
+        _queue_nodes([keyword.value for keyword in node.keywords], work)
+        _queue_nodes(node.bases, work)
+        for decorator in reversed(node.decorator_list):
+            self._queue_decorator(decorator, work)
 
+    def _queue_function(
+        self,
+        node: _Function,
+        work: list[ast.AST | tuple[Any, ...]],
+        *,
+        is_async: bool,
+    ) -> None:
+        work.append(("pop",))
+        _queue_nodes(node.body, work)
+        work.append(("function", node, is_async))
+        _queue_nodes(getattr(node, "type_params", ()), work)
+        _queue_nodes(_annotations(node), work)
+        _queue_nodes(_defaults(node.args), work)
+        for decorator in reversed(node.decorator_list):
+            self._queue_decorator(decorator, work)
+
+    def _queue_decorator(self, decorator: ast.expr, work: list[ast.AST | tuple[Any, ...]]) -> None:
+        # ``@deco`` has no Call node, but Python still calls deco with the definition.
+        work.append(decorator)
+        if not isinstance(decorator, ast.Call):
+            work.append(("bare", decorator))
+
+    def _define_class(self, node: ast.ClassDef) -> None:
         qualified_name = self._qualify(node.name)
         self.definitions.append(
             Definition(
                 kind="class",
                 name=node.name,
                 qualified_name=qualified_name,
-                span=self._span(node),
+                span=self._definition_span(node),
                 parent=self.stack[-1][1],
-                bases=tuple(ast.unparse(base) for base in node.bases),
+                bases=tuple(_safe_unparse(base) for base in node.bases),
+                keywords=_class_keywords(node),
             )
         )
         self.stack.append(("class", qualified_name))
-        for statement in node.body:
-            self.visit(statement)
-        self.stack.pop()
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function(node, is_async=False)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._visit_function(node, is_async=True)
-
-    def visit_Import(self, node: ast.Import) -> None:
-        span = self._span(node)
-        for alias in node.names:
-            self.imports.append(
-                ImportRef(
-                    module=alias.name,
-                    name=None,
-                    alias=alias.asname,
-                    level=0,
-                    span=span,
-                )
+    def _define_function(self, node: _Function, *, is_async: bool) -> None:
+        parent_kind, parent_name = self.stack[-1]
+        kind: DefinitionKind = "method" if parent_kind == "class" else "function"
+        qualified_name = self._qualify(node.name)
+        self.definitions.append(
+            Definition(
+                kind=kind,
+                name=node.name,
+                qualified_name=qualified_name,
+                span=self._definition_span(node),
+                parent=parent_name,
+                is_async=is_async,
             )
+        )
+        self.stack.append((kind, qualified_name))
 
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        span = self._span(node)
-        for alias in node.names:
-            self.imports.append(
-                ImportRef(
-                    module=node.module,
-                    name=alias.name,
-                    alias=alias.asname,
-                    level=node.level,
-                    span=span,
-                )
+    def _record_bare_decorator(self, decorator: ast.expr) -> None:
+        form, callee = _callee(decorator)
+        self.calls.append(
+            CallRef(
+                caller_qualified_name=self.stack[-1][1],
+                callee=callee,
+                form=form,
+                span=self._span(decorator),
             )
+        )
 
-    def visit_Call(self, node: ast.Call) -> None:
+    def _record_call(self, node: ast.Call) -> None:
         form, callee = _callee(node.func)
         self.calls.append(
             CallRef(
@@ -153,35 +223,64 @@ class _Extractor(ast.NodeVisitor):
                 span=self._span(node),
             )
         )
-        self.generic_visit(node)
 
-    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef, is_async: bool) -> None:
-        for decorator in node.decorator_list:
-            self.visit(decorator)
-        self._visit_defaults(node.args)
-
-        parent_kind, parent_name = self.stack[-1]
-        kind: DefinitionKind = "method" if parent_kind == "class" else "function"
-        qualified_name = self._qualify(node.name)
-        self.definitions.append(
-            Definition(
-                kind=kind,
-                name=node.name,
-                qualified_name=qualified_name,
-                span=self._span(node),
-                parent=parent_name,
-                is_async=is_async,
+    def _record_import(self, node: ast.Import) -> None:
+        statement = self._span(node)
+        holder = self.stack[-1][1]
+        for alias in node.names:
+            self.imports.append(
+                ImportRef(
+                    module=alias.name,
+                    name=None,
+                    alias=alias.asname,
+                    level=0,
+                    holder_qualified_name=holder,
+                    span=self._alias_span(alias, statement),
+                )
             )
-        )
-        self.stack.append((kind, qualified_name))
-        for statement in node.body:
-            self.visit(statement)
-        self.stack.pop()
 
-    def _visit_defaults(self, arguments: ast.arguments) -> None:
-        for default in (*arguments.defaults, *arguments.kw_defaults):
-            if default is not None:
-                self.visit(default)
+    def _record_import_from(self, node: ast.ImportFrom) -> None:
+        statement = self._span(node)
+        holder = self.stack[-1][1]
+        for alias in node.names:
+            self.imports.append(
+                ImportRef(
+                    module=node.module,
+                    name=alias.name,
+                    alias=alias.asname,
+                    level=node.level,
+                    holder_qualified_name=holder,
+                    span=self._alias_span(alias, statement),
+                )
+            )
+
+    def _alias_span(self, alias: ast.alias, statement: SourceSpan) -> SourceSpan:
+        start_line = getattr(alias, "lineno", None)
+        start_col = getattr(alias, "col_offset", None)
+        end_line = getattr(alias, "end_lineno", None)
+        end_col = getattr(alias, "end_col_offset", None)
+        if None in (start_line, start_col, end_line, end_col):
+            return statement
+        return SourceSpan(
+            path=self.path,
+            start_line=start_line,
+            start_col=start_col,
+            end_line=end_line,
+            end_col=end_col,
+        )
+
+    def _definition_span(self, node: _Scoped) -> SourceSpan:
+        span = self._span(node)
+        if not node.decorator_list:
+            return span
+        first = node.decorator_list[0]
+        return SourceSpan(
+            path=span.path,
+            start_line=first.lineno,
+            start_col=first.col_offset,
+            end_line=span.end_line,
+            end_col=span.end_col,
+        )
 
     def _qualify(self, name: str) -> str:
         parent = self.stack[-1][1]
@@ -203,15 +302,110 @@ class _Extractor(ast.NodeVisitor):
         )
 
 
+def _queue_nodes(nodes: Any, work: list[ast.AST | tuple[Any, ...]]) -> None:
+    work.extend(reversed(tuple(nodes)))
+
+
+def _queue_children(node: ast.AST, work: list[ast.AST | tuple[Any, ...]]) -> None:
+    _queue_nodes(ast.iter_child_nodes(node), work)
+
+
+def _defaults(arguments: ast.arguments) -> list[ast.expr]:
+    return [item for item in (*arguments.defaults, *arguments.kw_defaults) if item is not None]
+
+
+def _annotations(node: _Function) -> list[ast.expr]:
+    arguments = node.args
+    parameters = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]
+    if arguments.vararg is not None:
+        parameters.append(arguments.vararg)
+    if arguments.kwarg is not None:
+        parameters.append(arguments.kwarg)
+    found = [parameter.annotation for parameter in parameters if parameter.annotation is not None]
+    if node.returns is not None:
+        found.append(node.returns)
+    return found
+
+
 def _callee(expr: ast.expr) -> tuple[CallForm, str]:
     if isinstance(expr, ast.Name):
         return "name", expr.id
-    if isinstance(expr, ast.Attribute):
-        form, inner = _callee(expr.value)
-        if form in {"name", "attribute"}:
-            return "attribute", f"{inner}.{expr.attr}"
-        return "other", ast.unparse(expr)
-    return "other", ast.unparse(expr)
+    names: list[str] = []
+    current = expr
+    while isinstance(current, ast.Attribute):
+        names.append(current.attr)
+        current = current.value
+    if names and isinstance(current, ast.Name):
+        names.append(current.id)
+        names.reverse()
+        return "attribute", ".".join(names)
+    return "other", _safe_unparse(expr)
+
+
+def _safe_unparse(node: ast.AST) -> str:
+    try:
+        return ast.unparse(node)
+    except RecursionError:
+        return type(node).__name__
+
+
+def _class_keywords(node: ast.ClassDef) -> tuple[str, ...]:
+    rendered: list[str] = []
+    for keyword in node.keywords:
+        value = _safe_unparse(keyword.value)
+        if keyword.arg is None:
+            rendered.append(f"**{value}")
+        else:
+            rendered.append(f"{keyword.arg}={value}")
+    return tuple(rendered)
+
+
+def _failed_message(path: str, module_name: str, message: str) -> ModuleExtract:
+    return ModuleExtract(
+        path=path,
+        module_name=module_name,
+        definitions=(),
+        imports=(),
+        calls=(),
+        errors=(ParseError(path=path, message=message, line=None, column=None),),
+    )
+
+
+def _failed_extract(path: str, module_name: str, exc: SyntaxError) -> ModuleExtract:
+    column = None if not exc.offset else exc.offset - 1
+    return ModuleExtract(
+        path=path,
+        module_name=module_name,
+        definitions=(),
+        imports=(),
+        calls=(),
+        errors=(
+            ParseError(
+                path=path,
+                message=exc.msg or "invalid syntax",
+                line=exc.lineno,
+                column=column,
+            ),
+        ),
+    )
+
+
+def _nested_too_deep(path: str, module_name: str) -> ModuleExtract:
+    return ModuleExtract(
+        path=path,
+        module_name=module_name,
+        definitions=(),
+        imports=(),
+        calls=(),
+        errors=(
+            ParseError(
+                path=path,
+                message="source is nested too deeply to parse",
+                line=None,
+                column=None,
+            ),
+        ),
+    )
 
 
 def _module_short_name(module_name: str) -> str:
@@ -220,18 +414,23 @@ def _module_short_name(module_name: str) -> str:
     return module_name.rsplit(".", 1)[-1]
 
 
-def _module_span(path: str, node: ast.Module, text: str) -> SourceSpan:
-    end_line = getattr(node, "end_lineno", None)
-    if getattr(node, "lineno", None) and end_line:
-        return SourceSpan(
-            path=path,
-            start_line=node.lineno,
-            start_col=node.col_offset,
-            end_line=end_line,
-            end_col=node.end_col_offset or 0,
-        )
-    if text.endswith("\n"):
-        line_count = max(text.count("\n"), 1)
-    else:
-        line_count = max(text.count("\n") + 1, 1)
-    return SourceSpan(path=path, start_line=1, start_col=0, end_line=line_count, end_col=0)
+def _module_span(path: str, text: str) -> SourceSpan:
+    lines = _python_lines(text)
+    return SourceSpan(
+        path=path,
+        start_line=1,
+        start_col=0,
+        end_line=len(lines),
+        end_col=len(lines[-1]),
+    )
+
+
+def _python_lines(text: str) -> list[str]:
+    """Split on Python line breaks. A form feed stays on its line."""
+
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    if normalized.endswith("\n"):
+        normalized = normalized[:-1]
+    if normalized == "":
+        return [""]
+    return normalized.split("\n")
