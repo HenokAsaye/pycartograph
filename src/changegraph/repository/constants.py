@@ -1,10 +1,3 @@
-"""Names and limits used while scanning a repository.
-
-Universal values apply to every language. The Python block applies only to the
-Python profile in ``python.py``. Another language gets its own block here and
-its own profile; the walker does not change.
-"""
-
 DEFAULT_MAX_BYTES = 1024 * 1024
 
 UNIVERSAL_EXCLUDED_DIR_NAMES = frozenset(
