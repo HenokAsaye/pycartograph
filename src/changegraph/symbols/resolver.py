@@ -521,12 +521,141 @@ def _attributes_on_modules(
     return tuple(found)
 
 
+def resolve_bases(extracts: Sequence[ModuleExtract]) -> tuple[Resolution, ...]:
+
+    index = build_index(extracts)
+    imported = bind_imports(extracts)
+    resolutions: list[Resolution] = []
+    for extract in extracts:
+        for definition in extract.definitions:
+            if definition.kind != "class":
+                continue
+            scope = _parent_of(index, definition)
+            for base in definition.bases:
+                _resolve_base(index, imported, definition, scope, base, resolutions)
+            for keyword in definition.keywords:
+                expression = _metaclass_expression(keyword)
+                if expression is None:
+                    continue
+                _resolve_base(
+                    index,
+                    imported,
+                    definition,
+                    scope,
+                    expression,
+                    resolutions,
+                    method="metaclass",
+                )
+    return tuple(resolutions)
+
+
+def _resolve_base(
+    index: SymbolIndex,
+    imported: ImportBindings,
+    class_def: Definition,
+    scope: Definition | None,
+    expression: str,
+    resolutions: list[Resolution],
+    method: str = "",
+) -> None:
+    form = _base_form(expression)
+    if form == "dynamic":
+        _record_inherits(class_def, expression, (), "dynamic-base", resolutions)
+        return
+    if form == "name":
+        targets, found = _lookup_name_outside(index, imported, scope, expression)
+    elif form == "attribute":
+        receiver, _, attribute = expression.partition(".")
+        targets, found = _lookup_attribute_outside(index, imported, scope, receiver, attribute)
+    else:
+        targets, found = (), ""
+    _record_inherits(class_def, expression, targets, method or found, resolutions)
+
+
+def _base_form(expression: str) -> str:
+    text = expression.strip()
+    if text.isidentifier():
+        return "name"
+    receiver, dot, rest = text.partition(".")
+    if dot and receiver.isidentifier() and rest.isidentifier():
+        return "attribute"
+    if dot and all(part.isidentifier() for part in text.split(".")):
+        return "chain"
+    return "dynamic"
+
+
+def _metaclass_expression(keyword: str) -> str | None:
+    name, separator, value = keyword.partition("=")
+    if separator and name == "metaclass":
+        return value
+    return None
+
+
+def _lookup_name_outside(
+    index: SymbolIndex,
+    imported: ImportBindings,
+    scope: Definition | None,
+    name: str,
+) -> tuple[tuple[Definition, ...], str]:
+    current = scope
+    while current is not None:
+        defined = _defined_in(index, current, name)
+        if defined:
+            return defined, "local-name"
+        brought_in = _imported_in(index, imported, current, name)
+        if brought_in is not None:
+            return brought_in, "imported-name"
+        current = _parent_of(index, current)
+    return (), ""
+
+
+def _lookup_attribute_outside(
+    index: SymbolIndex,
+    imported: ImportBindings,
+    scope: Definition | None,
+    receiver: str,
+    attribute: str,
+) -> tuple[tuple[Definition, ...], str]:
+    current = scope
+    while current is not None:
+        if _defined_in(index, current, receiver):
+            return (), ""
+        brought_in = _imported_in(index, imported, current, receiver)
+        if brought_in is not None:
+            return _attributes_on_modules(index, brought_in, attribute), "imported-name"
+        current = _parent_of(index, current)
+    return (), ""
+
+
+def _record_inherits(
+    class_def: Definition,
+    expression: str,
+    targets: Sequence[Definition],
+    method: str,
+    resolutions: list[Resolution],
+) -> None:
+    chosen = tuple(targets)
+    resolutions.append(
+        Resolution(
+            kind="inherits",
+            owner=_symbol(class_def),
+            targets=tuple(_symbol(item) for item in chosen),
+            state=_state(len(chosen)),
+            method=method,
+            path=class_def.span.path,
+            line=class_def.span.start_line,
+            detail=expression,
+        )
+    )
+
+
 def resolve(
     extracts: Sequence[ModuleExtract],
 ) -> tuple[SymbolIndex, tuple[Resolution, ...]]:
     index = build_index(extracts)
     imported = bind_imports(extracts)
     name_calls = resolve_name_calls(extracts)
-    attribute_calls = resolve_attribute_calls(extracts)
-    resolutions = imported.resolutions() + name_calls + attribute_calls
+    bases = resolve_bases(extracts)
+    attribute_calls = resolve_attribute_calls(extracts, bases)
+    resolutions = imported.resolutions() + name_calls + attribute_calls + bases
     return index, resolutions
