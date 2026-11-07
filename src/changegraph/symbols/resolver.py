@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from changegraph.symbols.models import (
+    CallRef,
     Definition,
     ImportRef,
     ModuleExtract,
@@ -273,3 +274,248 @@ def _state(count: int) -> ResolutionState:
 def _symbol(definition: Definition) -> SymbolRef:
     span = definition.span
     return SymbolRef(definition.qualified_name, span.path, span.start_line, span.start_col)
+
+
+_BUILTINS = frozenset({"len", "print"})
+
+
+def resolve_name_calls(extracts: Sequence[ModuleExtract]) -> tuple[Resolution, ...]:
+
+    index = build_index(extracts)
+    imported = bind_imports(extracts)
+    resolutions: list[Resolution] = []
+    for extract in extracts:
+        for call in extract.calls:
+            if call.form != "name":
+                continue
+            _resolve_name_call(index, imported, call, resolutions)
+    return tuple(resolutions)
+
+
+def _resolve_name_call(
+    index: SymbolIndex,
+    imported: ImportBindings,
+    call: CallRef,
+    resolutions: list[Resolution],
+) -> None:
+    owner = _owner(index, call.caller_qualified_name, call.span)
+    if owner is None:
+        return
+    scope: Definition | None = owner
+    while scope is not None:
+        # A class body is not a scope for a bare name.
+        if scope.kind != "class":
+            defined = _defined_in(index, scope, call.callee)
+            if defined:
+                _record_call(owner, call, defined, "local-name", resolutions)
+                return
+            brought_in = _imported_in(index, imported, scope, call.callee)
+            if brought_in is not None:
+                _record_call(owner, call, brought_in, "imported-name", resolutions)
+                return
+        scope = _parent_of(index, scope)
+    method = "builtin" if call.callee in _BUILTINS else ""
+    _record_call(owner, call, (), method, resolutions)
+
+
+def _defined_in(index: SymbolIndex, scope: Definition, name: str) -> tuple[Definition, ...]:
+    found = [
+        item
+        for item in index.definitions()
+        if item.name == name and item.parent == scope.qualified_name and _contains(scope, item.span)
+    ]
+    return tuple(found)
+
+
+def _imported_in(
+    index: SymbolIndex,
+    imported: ImportBindings,
+    scope: Definition,
+    name: str,
+) -> tuple[Definition, ...] | None:
+    owner = _symbol(scope)
+    targets: tuple[SymbolRef, ...] | None = None
+    for resolution in imported.resolutions():
+        if resolution.kind != "import" or resolution.detail != name:
+            continue
+        if resolution.owner != owner:
+            continue
+        targets = resolution.targets
+    if targets is None:
+        return None
+    found: list[Definition] = []
+    for ref in targets:
+        definition = index.at(ref)
+        if definition is not None:
+            found.append(definition)
+    return tuple(found)
+
+
+def _parent_of(index: SymbolIndex, definition: Definition) -> Definition | None:
+    if definition.parent is None:
+        return None
+    holders = [
+        item for item in index.named(definition.parent) if item.span.path == definition.span.path
+    ]
+    containing = [item for item in holders if _contains(item, definition.span)]
+    if containing:
+        return max(containing, key=_tightness)
+    if len(holders) == 1:
+        return holders[0]
+    return None
+
+
+def _record_call(
+    owner: Definition,
+    call: CallRef,
+    targets: Sequence[Definition],
+    method: str,
+    resolutions: list[Resolution],
+) -> None:
+    chosen = tuple(targets)
+    resolutions.append(
+        Resolution(
+            kind="call",
+            owner=_symbol(owner),
+            targets=tuple(_symbol(item) for item in chosen),
+            state=_state(len(chosen)),
+            method=method,
+            path=call.span.path,
+            line=call.span.start_line,
+            detail=call.callee,
+        )
+    )
+
+
+def resolve_attribute_calls(
+    extracts: Sequence[ModuleExtract],
+    inherits: Sequence[Resolution] = (),
+) -> tuple[Resolution, ...]:
+
+    index = build_index(extracts)
+    imported = bind_imports(extracts)
+    resolutions: list[Resolution] = []
+    for extract in extracts:
+        for call in extract.calls:
+            if call.form == "name":
+                continue
+            _resolve_attribute_call(index, imported, inherits, call, resolutions)
+    return tuple(resolutions)
+
+
+def _resolve_attribute_call(
+    index: SymbolIndex,
+    imported: ImportBindings,
+    inherits: Sequence[Resolution],
+    call: CallRef,
+    resolutions: list[Resolution],
+) -> None:
+    owner = _owner(index, call.caller_qualified_name, call.span)
+    if owner is None:
+        return
+    if call.form == "other":
+        _record_call(owner, call, (), "dynamic", resolutions)
+        return
+    if call.form != "attribute":
+        return
+    receiver, _, attribute = call.callee.partition(".")
+    if not attribute or "." in attribute:
+        _record_call(owner, call, (), "", resolutions)
+        return
+    if receiver in {"self", "cls"}:
+        _resolve_method_call(index, inherits, owner, call, attribute, resolutions)
+        return
+    _resolve_imported_attribute(index, imported, owner, call, receiver, attribute, resolutions)
+
+
+def _resolve_method_call(
+    index: SymbolIndex,
+    inherits: Sequence[Resolution],
+    owner: Definition,
+    call: CallRef,
+    attribute: str,
+    resolutions: list[Resolution],
+) -> None:
+    class_def = _parent_of(index, owner) if owner.kind == "method" else None
+    if class_def is None or class_def.kind != "class":
+        _record_call(owner, call, (), "", resolutions)
+        return
+    defined = _defined_in(index, class_def, attribute)
+    if defined:
+        _record_call(owner, call, defined, "local-name", resolutions)
+        return
+    inherited = _methods_on_bases(index, class_def, attribute, inherits)
+    if inherited:
+        _record_call(owner, call, inherited, "inherited", resolutions)
+        return
+    _record_call(owner, call, (), "", resolutions)
+
+
+def _methods_on_bases(
+    index: SymbolIndex,
+    class_def: Definition,
+    attribute: str,
+    inherits: Sequence[Resolution],
+) -> tuple[Definition, ...]:
+    owner = _symbol(class_def)
+    found: list[Definition] = []
+    seen: set[SymbolRef] = set()
+    for resolution in inherits:
+        if resolution.kind != "inherits" or resolution.owner != owner:
+            continue
+        if resolution.state == "unresolved":
+            continue
+        for ref in resolution.targets:
+            base = index.at(ref)
+            if base is None or base.kind != "class":
+                continue
+            for method in _defined_in(index, base, attribute):
+                symbol = _symbol(method)
+                if symbol in seen:
+                    continue
+                seen.add(symbol)
+                found.append(method)
+    return tuple(found)
+
+
+def _resolve_imported_attribute(
+    index: SymbolIndex,
+    imported: ImportBindings,
+    owner: Definition,
+    call: CallRef,
+    receiver: str,
+    attribute: str,
+    resolutions: list[Resolution],
+) -> None:
+    scope: Definition | None = owner
+    while scope is not None:
+        if scope.kind != "class":
+            if _defined_in(index, scope, receiver):
+                _record_call(owner, call, (), "", resolutions)
+                return
+            brought_in = _imported_in(index, imported, scope, receiver)
+            if brought_in is not None:
+                found = _attributes_on_modules(index, brought_in, attribute)
+                _record_call(owner, call, found, "imported-name", resolutions)
+                return
+        scope = _parent_of(index, scope)
+    _record_call(owner, call, (), "", resolutions)
+
+
+def _attributes_on_modules(
+    index: SymbolIndex,
+    brought_in: Sequence[Definition],
+    attribute: str,
+) -> tuple[Definition, ...]:
+    found: list[Definition] = []
+    seen: set[SymbolRef] = set()
+    for module in brought_in:
+        if module.kind != "module":
+            continue
+        for item in _defined_in(index, module, attribute):
+            symbol = _symbol(item)
+            if symbol in seen:
+                continue
+            seen.add(symbol)
+            found.append(item)
+    return tuple(found)

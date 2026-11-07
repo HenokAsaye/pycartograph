@@ -6,6 +6,8 @@ from changegraph.symbols.resolver import (
     SymbolIndex,
     bind_imports,
     build_index,
+    resolve_attribute_calls,
+    resolve_name_calls,
 )
 
 __all__ = [
@@ -14,4 +16,6 @@ __all__ = [
     "SymbolIndex",
     "bind_imports",
     "build_index",
+    "resolve_attribute_calls",
+    "resolve_name_calls",
 ]
