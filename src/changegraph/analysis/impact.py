@@ -70,8 +70,6 @@ def impact(
     kinds: Sequence[EdgeKind] | None = None,
     max_depth: int | None = None,
 ) -> ImpactReport:
-
-
     if max_depth is not None and max_depth < 0:
         raise ImpactError("depth must be zero or greater")
     selected = _selected_kinds(kinds)
