@@ -1,0 +1,159 @@
+"""Git tests use a temporary repository and a hand-built graph."""
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from changegraph.graph.models import Node, ProgramGraph
+from changegraph.integrations import GitError, changed_symbol_ids, compare
+from changegraph.integrations.models import FileChange, LineRange
+
+
+def _git(repo: Path, *args: str) -> str:
+    completed = subprocess.run(
+        ["git", "-C", repo, *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return completed.stdout.strip()
+
+
+def _repository(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init")
+    _git(repo, "config", "user.email", "henokasaye77@gmail.com")
+    _git(repo, "config", "user.name", "HenokAsaye")
+    return repo
+
+
+def _commit(repo: Path, relative: str, text: str, message: str) -> None:
+    path = repo / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    _git(repo, "add", relative)
+    _git(repo, "commit", "-m", message)
+
+
+def _node(
+    node_id: str,
+    path: str,
+    start: int,
+    end: int,
+    kind: str = "function",
+) -> Node:
+    name = node_id.rsplit("::", 1)[-1]
+    return Node(node_id, kind, name, name, path, start, 0, end, 0)
+
+
+def test_a_modified_line_selects_every_overlapping_symbol(tmp_path: Path) -> None:
+    repo = _repository(tmp_path)
+    _commit(
+        repo,
+        "src/auth.py",
+        "def validate_token(token):\n    return token\n\ndef other():\n    return 1\n",
+        "add auth",
+    )
+    _commit(
+        repo,
+        "src/auth.py",
+        "def validate_token(token):\n    return token.strip()\n\ndef other():\n    return 1\n",
+        "edit validate",
+    )
+    module = _node("src.auth::module::src.auth", "src/auth.py", 1, 5, "module")
+    validate = _node("src.auth::function::validate_token", "src/auth.py", 1, 2)
+    other = _node("src.auth::function::other", "src/auth.py", 4, 5)
+    graph = ProgramGraph((module, validate, other), ())
+
+    changes = compare(repo, "HEAD~1", "HEAD")
+    ids = changed_symbol_ids(graph, changes)
+
+    assert [(item.path, item.status, item.ranges) for item in changes] == [
+        ("src/auth.py", "modified", (LineRange(2, 2),)),
+    ]
+    assert ids == (module.id, validate.id)
+
+
+def test_an_added_file_selects_every_symbol_and_a_removed_file_selects_none(
+    tmp_path: Path,
+) -> None:
+    repo = _repository(tmp_path)
+    _commit(repo, "src/auth.py", "def validate_token(token):\n    return token\n", "add auth")
+    _commit(repo, "src/extra.py", "def helper():\n    return 1\n", "add extra")
+    added = compare(repo, "HEAD~1", "HEAD")
+    extra = _node("src.extra::function::helper", "src/extra.py", 1, 2)
+    auth = _node("src.auth::function::validate_token", "src/auth.py", 1, 2)
+
+    assert added[0].status == "added"
+    assert added[0].path == "src/extra.py"
+    assert changed_symbol_ids(ProgramGraph((auth, extra), ()), added) == (extra.id,)
+
+    (repo / "src/extra.py").unlink()
+    _git(repo, "add", "src/extra.py")
+    _git(repo, "commit", "-m", "remove extra")
+    removed = compare(repo, "HEAD~1", "HEAD")
+
+    assert removed == (FileChange("src/extra.py", "removed", ()),)
+    assert changed_symbol_ids(ProgramGraph((auth, extra), ()), removed) == ()
+
+
+def test_a_deleted_line_selects_the_symbol_that_still_covers_that_line(
+    tmp_path: Path,
+) -> None:
+    repo = _repository(tmp_path)
+    _commit(
+        repo,
+        "src/auth.py",
+        "def validate_token(token):\n    return token\n    return token\n",
+        "two returns",
+    )
+    _commit(
+        repo,
+        "src/auth.py",
+        "def validate_token(token):\n    return token\n",
+        "one return",
+    )
+    function = _node("src.auth::function::validate_token", "src/auth.py", 1, 2)
+    graph = ProgramGraph((function,), ())
+
+    changes = compare(repo, "HEAD~1", "HEAD")
+
+    assert changes[0].status == "modified"
+    assert changes[0].ranges
+    assert changed_symbol_ids(graph, changes) == (function.id,)
+
+
+def test_a_rename_is_a_removed_path_and_an_added_path(tmp_path: Path) -> None:
+    repo = _repository(tmp_path)
+    _commit(repo, "src/auth.py", "def validate_token(token):\n    return token\n", "add auth")
+    _git(repo, "mv", "src/auth.py", "src/token.py")
+    _git(repo, "commit", "-m", "rename auth")
+    token = _node("src.token::function::validate_token", "src/token.py", 1, 2)
+
+    changes = compare(repo, "HEAD~1", "HEAD")
+
+    assert [(item.path, item.status) for item in changes] == [
+        ("src/auth.py", "removed"),
+        ("src/token.py", "added"),
+    ]
+    assert changed_symbol_ids(ProgramGraph((token,), ()), changes) == (token.id,)
+
+
+def test_ranges_map_onto_spans_without_running_git() -> None:
+    module = _node("app::module::app", "app.py", 1, 6, "module")
+    first = _node("app::function::first", "app.py", 1, 2)
+    second = _node("app::function::second", "app.py", 4, 6)
+    graph = ProgramGraph((module, first, second), ())
+    changes = (FileChange("app.py", "modified", (LineRange(5, 5),)),)
+
+    assert changed_symbol_ids(graph, changes) == (module.id, second.id)
+
+
+def test_a_missing_revision_is_an_error(tmp_path: Path) -> None:
+    repo = _repository(tmp_path)
+    _commit(repo, "src/auth.py", "def validate_token(token):\n    return token\n", "add auth")
+
+    with pytest.raises(GitError):
+        compare(repo, "no-such-revision", "HEAD")

@@ -1,19 +1,3 @@
-"""Change-impact analysis.
-
-Input:  a program graph and one or more changed symbol ids.
-Output: an impact report.
-
-The walk follows ``IMPORTS``, ``CALLS``, and ``INHERITS`` backward. ``CONTAINS``
-is not a dependency. A resolved path of one hop is direct. A longer resolved
-path is transitive. A path that uses a candidate edge, and every unresolved
-dependency edge in the graph, is uncertain. An uncertain result is not a
-finding that the change is safe, and a symbol with no result has no known
-impact in the model.
-
-May import: ``graph.models`` and the standard library.
-Must not import: ``repository``, ``parsing``, ``symbols``, or ``integrations``.
-"""
-
 from __future__ import annotations
 
 from collections import deque
