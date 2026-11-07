@@ -1,15 +1,191 @@
-"""Git integration.
+from __future__ import annotations
 
-Input:  a repository root and two revisions.
-Output: a change set of added, removed, and modified files with changed line ranges.
+import subprocess
+from collections.abc import Sequence
+from pathlib import Path
 
-Responsibilities:
-    - Run Git to compare revisions.
-    - Parse diff output into files and line ranges.
-    - Map changed ranges onto graph node spans to find changed symbol ids.
+from changegraph.graph.models import Node, ProgramGraph
+from changegraph.integrations.models import FileChange, GitError, LineRange
 
-Does not parse Python source.
 
-May import: ``graph.models`` and the standard library.
-Must not import: ``parsing``, ``symbols``, or ``analysis``.
-"""
+def compare(root: str | Path, before: str, after: str) -> tuple[FileChange, ...]:
+
+    completed = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "diff",
+            "--unified=0",
+            "--no-color",
+            "--find-renames",
+            "--no-ext-diff",
+            before,
+            after,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        message = completed.stderr.strip() or "git diff failed"
+        raise GitError(message)
+    return tuple(_parse_diff(completed.stdout))
+
+
+def changed_symbol_ids(
+    graph: ProgramGraph,
+    changes: Sequence[FileChange],
+) -> tuple[str, ...]:
+    """Return node ids whose spans overlap the changed lines.
+
+    An added file selects every node at that path. A removed file has no node
+    in the later graph, so it adds no id. Nodes stay in graph order.
+    """
+
+    grouped: dict[str, tuple[FileChange, ...]] = {}
+    for change in changes:
+        grouped[change.path] = grouped.get(change.path, ()) + (change,)
+    return tuple(node.id for node in graph.nodes if _node_changed(node, grouped.get(node.path, ())))
+
+
+def _node_changed(node: Node, changes: Sequence[FileChange]) -> bool:
+    for change in changes:
+        if change.status == "removed":
+            continue
+        if change.status == "added":
+            return True
+        for span in change.ranges:
+            if node.start_line <= span.end and node.end_line >= span.start:
+                return True
+    return False
+
+
+def _parse_diff(text: str) -> list[FileChange]:
+    found: list[FileChange] = []
+    draft: _Draft | None = None
+    for line in text.splitlines():
+        if line.startswith("diff --git "):
+            if draft is not None:
+                found.extend(draft.files())
+            draft = _Draft()
+            continue
+        if draft is None:
+            continue
+        if line.startswith("new file mode"):
+            draft.status = "added"
+        elif line.startswith("deleted file mode"):
+            draft.status = "removed"
+        elif line.startswith("rename from "):
+            draft.old_path = _rename_path(line[len("rename from ") :])
+            draft.renamed = True
+        elif line.startswith("rename to "):
+            draft.new_path = _rename_path(line[len("rename to ") :])
+            draft.renamed = True
+        elif line.startswith("--- "):
+            draft.old_path = _header_path(line[4:])
+        elif line.startswith("+++ "):
+            draft.new_path = _header_path(line[4:])
+        elif line.startswith("@@"):
+            span = _new_range(line)
+            if span is not None:
+                draft.ranges.append(span)
+    if draft is not None:
+        found.extend(draft.files())
+    return found
+
+
+class _Draft:
+    def __init__(self) -> None:
+        self.old_path: str | None = None
+        self.new_path: str | None = None
+        self.status: str | None = None
+        self.renamed = False
+        self.ranges: list[LineRange] = []
+
+    def files(self) -> tuple[FileChange, ...]:
+        old = self.old_path
+        new = self.new_path
+        ranges = tuple(self.ranges)
+        if self.renamed and old and new and old != new:
+            return (
+                FileChange(old, "removed", ()),
+                FileChange(new, "added", ranges),
+            )
+        if self.status == "removed" or new is None:
+            if not old:
+                return ()
+            return (FileChange(old, "removed", ()),)
+        if self.status == "added" or old is None:
+            return (FileChange(new, "added", ranges),)
+        return (FileChange(new, "modified", ranges),)
+
+
+def _rename_path(text: str) -> str:
+    path, _ = _one_path(text.strip())
+    return path
+
+
+def _header_path(text: str) -> str | None:
+    token, _ = _one_path(text.strip())
+    if token == "/dev/null":
+        return None
+    if token.startswith("a/") or token.startswith("b/"):
+        return token[2:]
+    return token
+
+
+def _one_path(text: str) -> tuple[str, str]:
+    if not text.startswith('"'):
+        end = text.find(" ")
+        if end == -1:
+            return text, ""
+        return text[:end], text[end + 1 :]
+    chars: list[str] = []
+    index = 1
+    while index < len(text):
+        current = text[index]
+        if current == '"':
+            return "".join(chars), text[index + 1 :]
+        if current == "\\" and index + 1 < len(text):
+            escaped = text[index + 1]
+            if escaped in {"\\", '"'}:
+                chars.append(escaped)
+                index += 2
+                continue
+            if escaped == "n":
+                chars.append("\n")
+                index += 2
+                continue
+            if escaped == "t":
+                chars.append("\t")
+                index += 2
+                continue
+            if escaped.isdigit():
+                digits = escaped
+                index += 2
+                while len(digits) < 3 and index < len(text) and text[index].isdigit():
+                    digits += text[index]
+                    index += 1
+                chars.append(chr(int(digits, 8)))
+                continue
+        chars.append(current)
+        index += 1
+    return "".join(chars), ""
+
+
+def _new_range(line: str) -> LineRange | None:
+    header = line.split(" @@", 1)[0]
+    marker = header.rfind("+")
+    if marker == -1:
+        return None
+    start_text, _, count_text = header[marker + 1 :].partition(",")
+    if not start_text.isdigit():
+        return None
+    start = int(start_text)
+    count = int(count_text) if count_text.isdigit() else 1
+    if count == 0:
+        if start < 1:
+            return None
+        return LineRange(start, start)
+    return LineRange(start, start + count - 1)
