@@ -519,3 +519,14 @@ def _attributes_on_modules(
             seen.add(symbol)
             found.append(item)
     return tuple(found)
+
+
+def resolve(
+    extracts: Sequence[ModuleExtract],
+) -> tuple[SymbolIndex, tuple[Resolution, ...]]:
+    index = build_index(extracts)
+    imported = bind_imports(extracts)
+    name_calls = resolve_name_calls(extracts)
+    attribute_calls = resolve_attribute_calls(extracts)
+    resolutions = imported.resolutions() + name_calls + attribute_calls
+    return index, resolutions
