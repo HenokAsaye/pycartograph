@@ -1,5 +1,17 @@
 """Symbols: parse-result models and cross-file reference resolution."""
 
-from changegraph.symbols.resolver import SymbolIndex, build_index
+from changegraph.symbols.resolver import (
+    ImportBinding,
+    ImportBindings,
+    SymbolIndex,
+    bind_imports,
+    build_index,
+)
 
-__all__ = ["SymbolIndex", "build_index"]
+__all__ = [
+    "ImportBinding",
+    "ImportBindings",
+    "SymbolIndex",
+    "bind_imports",
+    "build_index",
+]
