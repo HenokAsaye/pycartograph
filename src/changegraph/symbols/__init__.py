@@ -8,6 +8,7 @@ from changegraph.symbols.resolver import (
     build_index,
     resolve,
     resolve_attribute_calls,
+    resolve_bases,
     resolve_name_calls,
 )
 
@@ -19,5 +20,6 @@ __all__ = [
     "build_index",
     "resolve",
     "resolve_attribute_calls",
+    "resolve_bases",
     "resolve_name_calls",
 ]
