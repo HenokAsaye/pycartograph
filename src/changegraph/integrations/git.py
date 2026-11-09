@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -34,6 +35,32 @@ def checkout_directory(url: str) -> Path:
     return base / "codegraph" / "repos" / f"{leaf}-{digest}"
 
 
+def acquire(url: str, destination: Path, *, token: str | None = None) -> Path:
+    """Clone a repository the caller can see, or update the clone that is already there."""
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    return _acquire_one(normalize_repository_url(url), destination, token=token)
+
+
+def _acquire_one(url: str, destination: Path, *, token: str | None) -> Path:
+    if _has_commit(destination):
+        _git(
+            ["git", "-C", str(destination), "pull", "--ff-only", "origin", "HEAD"],
+            token=token,
+            url=url,
+        )
+        return destination
+    if destination.exists():
+        shutil.rmtree(destination)
+    try:
+        _git(["git", "clone", url, str(destination)], token=token, url=url)
+    except GitError:
+        if destination.exists():
+            shutil.rmtree(destination, ignore_errors=True)
+        raise
+    return destination
+
+
 def compare(root: str | Path, before: str, after: str) -> tuple[FileChange, ...]:
 
     completed = subprocess.run(
@@ -52,6 +79,7 @@ def compare(root: str | Path, before: str, after: str) -> tuple[FileChange, ...]
         capture_output=True,
         text=True,
         check=False,
+        env=_git_env(None),
     )
     if completed.returncode != 0:
         message = completed.stderr.strip() or "git diff failed"
@@ -73,6 +101,44 @@ def changed_symbol_ids(
     for change in changes:
         grouped[change.path] = grouped.get(change.path, ()) + (change,)
     return tuple(node.id for node in graph.nodes if _node_changed(node, grouped.get(node.path, ())))
+
+
+def _git(args: list[str], *, token: str | None, url: str) -> str:
+    completed = subprocess.run(
+        args,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=_git_env(token),
+    )
+    if completed.returncode != 0:
+        message = completed.stderr.strip() or completed.stdout.strip() or "git failed"
+        raise GitError(message)
+    return completed.stdout
+
+
+def _has_commit(path: Path) -> bool:
+    if not (path / ".git").exists():
+        return False
+    completed = subprocess.run(
+        ["git", "-C", str(path), "rev-parse", "--verify", "--quiet", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=_git_env(None),
+    )
+    return completed.returncode == 0
+
+
+def _git_env(token: str | None) -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_CONFIG_COUNT"] = "1"
+    env["GIT_CONFIG_KEY_0"] = "credential.helper"
+    env["GIT_CONFIG_VALUE_0"] = ""
+    if token:
+        env["CODEGRAPH_GITHUB_TOKEN"] = token
+    return env
 
 
 def _node_changed(node: Node, changes: Sequence[FileChange]) -> bool:

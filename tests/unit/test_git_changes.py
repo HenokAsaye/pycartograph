@@ -7,7 +7,7 @@ import pytest
 
 from changegraph.graph.models import Node, ProgramGraph
 from changegraph.integrations import GitError, changed_symbol_ids, compare
-from changegraph.integrations.git import checkout_directory, normalize_repository_url
+from changegraph.integrations.git import acquire, checkout_directory, normalize_repository_url
 from changegraph.integrations.models import FileChange, LineRange
 
 
@@ -161,6 +161,22 @@ def test_a_github_shortcut_becomes_an_https_link(tmp_path: Path, monkeypatch) ->
     other = checkout_directory("https://github.com/other/CodeGraph")
     assert one.parent == tmp_path / "codegraph" / "repos"
     assert one != other
+
+
+def test_acquire_clones_a_link_and_updates_the_same_folder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    repo = _repository(tmp_path)
+    _commit(repo, "src/auth.py", "def validate_token(token):\n    return token\n", "add auth")
+    destination = checkout_directory(repo.as_uri())
+
+    first = acquire(repo.as_uri(), destination)
+    second = acquire(repo.as_uri(), destination)
+
+    assert first == second
+    assert (destination / "src" / "auth.py").is_file()
 
 
 def test_a_missing_revision_is_an_error(tmp_path: Path) -> None:
