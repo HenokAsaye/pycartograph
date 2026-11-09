@@ -36,10 +36,45 @@ def checkout_directory(url: str) -> Path:
 
 
 def acquire(url: str, destination: Path, *, token: str | None = None) -> Path:
-    """Clone a repository the caller can see, or update the clone that is already there."""
+    """Clone a repository the caller can see, or update the clone that is already there.
+
+    A GitHub link tries the SSH key already on this machine before HTTPS. The
+    saved username and email are not a login, and a rejected token is not
+    asked for again by this function.
+    """
 
     destination.parent.mkdir(parents=True, exist_ok=True)
-    return _acquire_one(normalize_repository_url(url), destination, token=token)
+    candidates = _candidate_urls(url)
+    for index, candidate in enumerate(candidates):
+        candidate_token = token if candidate.startswith(("https://", "http://")) else None
+        try:
+            return _acquire_one(candidate, destination, token=candidate_token)
+        except GitError:
+            failed_early = index < len(candidates) - 1
+            if failed_early and destination.exists() and not _has_commit(destination):
+                shutil.rmtree(destination, ignore_errors=True)
+            if failed_early:
+                continue
+            raise
+    raise GitError("git failed")
+
+
+def _candidate_urls(url: str) -> tuple[str, ...]:
+    normalized = normalize_repository_url(url)
+    ssh_url = _github_ssh(normalized)
+    if ssh_url is None:
+        return (normalized,)
+    return (ssh_url, normalized)
+
+
+def _github_ssh(url: str) -> str | None:
+    match = re.fullmatch(
+        r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?",
+        url.rstrip("/"),
+    )
+    if match is None:
+        return None
+    return f"git@github.com:{match.group(1)}/{match.group(2)}.git"
 
 
 def _acquire_one(url: str, destination: Path, *, token: str | None) -> Path:

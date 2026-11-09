@@ -8,6 +8,7 @@ import pytest
 from changegraph.graph.models import Node, ProgramGraph
 from changegraph.integrations import GitError, changed_symbol_ids, compare
 from changegraph.integrations.git import (
+    _candidate_urls,
     _git_env,
     acquire,
     checkout_directory,
@@ -166,6 +167,14 @@ def test_a_github_shortcut_becomes_an_https_link(tmp_path: Path, monkeypatch) ->
     other = checkout_directory("https://github.com/other/CodeGraph")
     assert one.parent == tmp_path / "codegraph" / "repos"
     assert one != other
+
+
+def test_a_github_link_tries_ssh_before_https() -> None:
+    assert _candidate_urls("HenokAsaye/CodeGraph") == (
+        "git@github.com:HenokAsaye/CodeGraph.git",
+        "https://github.com/HenokAsaye/CodeGraph",
+    )
+    assert _candidate_urls("file:///tmp/repo") == ("file:///tmp/repo",)
 
 
 def test_a_token_is_offered_through_askpass(
