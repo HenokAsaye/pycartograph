@@ -192,7 +192,9 @@ class _Workspace:
 
 
 def _session() -> None:
-    console.print("Run [bold]codegraph graph[/bold] or [bold]codegraph impact[/bold].")
+    from changegraph.tui import run_session
+
+    run_session()
 
 
 def _session_turn(workspace: _Workspace, line: str) -> str:

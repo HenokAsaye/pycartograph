@@ -9,6 +9,7 @@ description = "Local-first program graph construction and change-impact analysis
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "textual>=8.2",
     "typer>=0.26",
 ]
 
