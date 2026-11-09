@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -12,6 +16,13 @@ from changegraph.graph.models import Node, ProgramGraph
 from changegraph.integrations.models import FileChange, GitAuthError, GitError, LineRange
 
 _GITHUB_SHORT = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_PULL_REQUEST = re.compile(
+    r"https?://github\.com/"
+    r"(?P<owner>[A-Za-z0-9_.-]+)/"
+    r"(?P<repo>[A-Za-z0-9_.-]+?)"
+    r"/pull/(?P<number>[0-9]+)/?"
+)
+_TREE_BRANCH = re.compile(r"https?://github\.com/[^/]+/[^/]+/tree/(?P<branch>.+)")
 
 
 def normalize_repository_url(url: str) -> str:
@@ -96,6 +107,39 @@ def _acquire_one(url: str, destination: Path, *, token: str | None) -> Path:
     return destination
 
 
+def resolve_comparison(
+    root: str | Path,
+    spec: str,
+    *,
+    token: str | None = None,
+) -> tuple[str, str]:
+    """Turn two branch names, or one pull request link, into two revisions."""
+
+    text = spec.strip()
+    if not text:
+        raise GitError("Enter two branches, such as main and impact.")
+    pull = _PULL_REQUEST.fullmatch(text)
+    if pull is not None:
+        return _pull_request_sides(Path(root), pull, token)
+    names = [_as_branch_name(part) for part in text.split()]
+    if len(names) != 2:
+        raise GitError("Enter two branches, such as main and impact.")
+    place = Path(root)
+    return (
+        _branch_revision(place, names[0], token),
+        _branch_revision(place, names[1], token),
+    )
+
+
+def _as_branch_name(text: str) -> str:
+    """Accept a branch name or a GitHub tree link such as .../tree/main."""
+
+    match = _TREE_BRANCH.fullmatch(text.strip().rstrip("/"))
+    if match is None:
+        return text.strip()
+    return urllib.parse.unquote(match.group("branch"))
+
+
 def compare(root: str | Path, before: str, after: str) -> tuple[FileChange, ...]:
 
     completed = subprocess.run(
@@ -136,6 +180,87 @@ def changed_symbol_ids(
     for change in changes:
         grouped[change.path] = grouped.get(change.path, ()) + (change,)
     return tuple(node.id for node in graph.nodes if _node_changed(node, grouped.get(node.path, ())))
+
+
+def _branch_revision(root: Path, name: str, token: str | None) -> str:
+    for candidate in (name, f"origin/{name}"):
+        if _revision_exists(root, candidate):
+            return candidate
+    _git(
+        ["git", "-C", str(root), "fetch", "origin", name],
+        token=token,
+        url="https://github.com/",
+    )
+    fetched = f"origin/{name}"
+    if _revision_exists(root, fetched):
+        return fetched
+    raise GitError(f"No branch named {name}.")
+
+
+def _pull_request_sides(
+    root: Path,
+    pull: re.Match[str],
+    token: str | None,
+) -> tuple[str, str]:
+    owner = pull.group("owner")
+    repo = pull.group("repo").removesuffix(".git")
+    number = pull.group("number")
+    base = _pull_request_base(owner, repo, number, token)
+    head = f"refs/codegraph/pr/{number}"
+    _git(
+        ["git", "-C", str(root), "fetch", "origin", f"pull/{number}/head:{head}"],
+        token=token,
+        url=f"https://github.com/{owner}/{repo}",
+    )
+    if not _revision_exists(root, head):
+        raise GitError(f"Pull request {number} has no head commit in this clone.")
+    return _branch_revision(root, base, token), head
+
+
+def _pull_request_base(owner: str, repo: str, number: str, token: str | None) -> str:
+    try:
+        return _read_pull_request_base(owner, repo, number, None)
+    except GitAuthError:
+        if not token:
+            raise
+        return _read_pull_request_base(owner, repo, number, token)
+
+
+def _read_pull_request_base(owner: str, repo: str, number: str, token: str | None) -> str:
+    url = f"https://api.github.com/repos/{owner}/{repo}/pulls/{number}"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "codegraph",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in {401, 403, 404}:
+            raise GitAuthError(
+                "GitHub did not show that pull request. A token that can read it is required."
+            ) from None
+        raise GitError(f"Could not read pull request {number}.") from None
+    except urllib.error.URLError:
+        raise GitError(f"Could not reach GitHub for pull request {number}.") from None
+    base = payload.get("base", {}).get("ref") if isinstance(payload, dict) else None
+    if not isinstance(base, str) or not base:
+        raise GitError(f"Pull request {number} has no base branch.")
+    return base
+
+
+def _revision_exists(root: Path, revision: str) -> bool:
+    completed = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=_git_env(None),
+    )
+    return completed.returncode == 0
 
 
 def _git(args: list[str], *, token: str | None, url: str) -> None:
