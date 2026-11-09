@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from changegraph.graph.models import Node, ProgramGraph
-from changegraph.integrations.models import FileChange, GitError, LineRange
+from changegraph.integrations.models import FileChange, GitAuthError, GitError, LineRange
 
 _GITHUB_SHORT = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
@@ -103,7 +103,7 @@ def changed_symbol_ids(
     return tuple(node.id for node in graph.nodes if _node_changed(node, grouped.get(node.path, ())))
 
 
-def _git(args: list[str], *, token: str | None, url: str) -> str:
+def _git(args: list[str], *, token: str | None, url: str) -> None:
     completed = subprocess.run(
         args,
         capture_output=True,
@@ -111,17 +111,19 @@ def _git(args: list[str], *, token: str | None, url: str) -> str:
         check=False,
         env=_git_env(token),
     )
-    if completed.returncode != 0:
-        message = completed.stderr.strip() or completed.stdout.strip() or "git failed"
-        raise GitError(message)
-    return completed.stdout
+    if completed.returncode == 0:
+        return
+    message = completed.stderr.strip() or "git failed"
+    if _auth_failure(url, message):
+        raise GitAuthError(message)
+    raise GitError(message)
 
 
-def _has_commit(path: Path) -> bool:
-    if not (path / ".git").exists():
+def _has_commit(destination: Path) -> bool:
+    if not (destination / ".git").is_dir():
         return False
     completed = subprocess.run(
-        ["git", "-C", str(path), "rev-parse", "--verify", "--quiet", "HEAD"],
+        ["git", "-C", str(destination), "rev-parse", "--verify", "HEAD"],
         capture_output=True,
         text=True,
         check=False,
@@ -133,12 +135,46 @@ def _has_commit(path: Path) -> bool:
 def _git_env(token: str | None) -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GIT_CONFIG_COUNT"] = "1"
-    env["GIT_CONFIG_KEY_0"] = "credential.helper"
-    env["GIT_CONFIG_VALUE_0"] = ""
     if token:
         env["CODEGRAPH_GITHUB_TOKEN"] = token
+        env["GIT_ASKPASS"] = str(_askpass_program())
+        env["GIT_CONFIG_COUNT"] = "1"
+        env["GIT_CONFIG_KEY_0"] = "credential.helper"
+        env["GIT_CONFIG_VALUE_0"] = ""
     return env
+
+
+def _askpass_program() -> Path:
+    configured = os.environ.get("XDG_CACHE_HOME")
+    base = Path(configured) if configured else Path.home() / ".cache"
+    path = base / "codegraph" / "askpass.sh"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        '  *[Uu]sername*) printf "%s\\n" "x-access-token" ;;\n'
+        '  *) printf "%s\\n" "$CODEGRAPH_GITHUB_TOKEN" ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o700)
+    return path
+
+
+def _auth_failure(url: str, message: str) -> bool:
+    if url.startswith("file:"):
+        return False
+    text = message.lower()
+    markers = (
+        "authentication",
+        "could not read username",
+        "permission denied",
+        "terminal prompts disabled",
+        "repository not found",
+        "403",
+        "401",
+    )
+    return any(marker in text for marker in markers)
 
 
 def _node_changed(node: Node, changes: Sequence[FileChange]) -> bool:

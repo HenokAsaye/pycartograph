@@ -7,7 +7,12 @@ import pytest
 
 from changegraph.graph.models import Node, ProgramGraph
 from changegraph.integrations import GitError, changed_symbol_ids, compare
-from changegraph.integrations.git import acquire, checkout_directory, normalize_repository_url
+from changegraph.integrations.git import (
+    _git_env,
+    acquire,
+    checkout_directory,
+    normalize_repository_url,
+)
 from changegraph.integrations.models import FileChange, LineRange
 
 
@@ -161,6 +166,18 @@ def test_a_github_shortcut_becomes_an_https_link(tmp_path: Path, monkeypatch) ->
     other = checkout_directory("https://github.com/other/CodeGraph")
     assert one.parent == tmp_path / "codegraph" / "repos"
     assert one != other
+
+
+def test_a_token_is_offered_through_askpass(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    env = _git_env("secret-token")
+    script = Path(env["GIT_ASKPASS"])
+    assert env["CODEGRAPH_GITHUB_TOKEN"] == "secret-token"
+    assert script.read_text(encoding="utf-8").count("x-access-token") == 1
+    assert env["GIT_CONFIG_VALUE_0"] == ""
 
 
 def test_acquire_clones_a_link_and_updates_the_same_folder(
