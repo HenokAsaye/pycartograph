@@ -1,15 +1,45 @@
-"""The CLI keeps GitHub identity on this machine, outside the repository."""
+"""The CLI renders Project results. It does not call the pipeline stages itself."""
 
 import ast
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
-from changegraph.cli import app
+from changegraph.cli import _session_turn, _Workspace, app
 
 runner = CliRunner()
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True, text=True)
+
+
+def _repository(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init")
+    _git(repo, "config", "user.email", "henokasaye77@gmail.com")
+    _git(repo, "config", "user.name", "HenokAsaye")
+    auth = repo / "src" / "auth.py"
+    auth.parent.mkdir()
+    auth.write_text("def validate_token(token):\n    return len(token)\n", encoding="utf-8")
+    api = repo / "src" / "api.py"
+    api.write_text(
+        "from src.auth import validate_token\n"
+        "\n"
+        "def handle_request(token):\n"
+        "    return validate_token(token)\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "src/auth.py", "src/api.py")
+    _git(repo, "commit", "-m", "add api")
+    auth.write_text("def validate_token(token):\n    return len(token.strip())\n", encoding="utf-8")
+    _git(repo, "add", "src/auth.py")
+    _git(repo, "commit", "-m", "edit validate")
+    return repo
 
 
 def test_cli_does_not_import_the_pipeline_stages() -> None:
@@ -63,3 +93,122 @@ def test_a_bad_email_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
     assert result.exit_code == 1
     assert not (tmp_path / "home" / "codegraph" / "config.json").exists()
+
+
+def test_no_command_prints_help_when_nobody_is_at_the_terminal() -> None:
+    result = runner.invoke(app, [])
+
+    assert result.exit_code == 0
+    assert "impact" in result.stdout
+
+
+def test_impact_writes_text_json_and_both_graphs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home))
+    monkeypatch.chdir(tmp_path)
+    repo = _repository(tmp_path)
+    summary = tmp_path / "impact.json"
+    impact_graph = tmp_path / "impact-graph.json"
+    whole = tmp_path / "graph.json"
+
+    result = runner.invoke(
+        app,
+        [
+            "config",
+            "--username",
+            "HenokAsaye",
+            "--email",
+            "henokasaye77@gmail.com",
+        ],
+    )
+    assert result.exit_code == 0
+    result = runner.invoke(
+        app,
+        [
+            "impact",
+            "HEAD~1",
+            "HEAD",
+            "--root",
+            str(repo),
+            "--output",
+            str(summary),
+            "--graph",
+            str(impact_graph),
+            "--full-graph",
+            str(whole),
+        ],
+    )
+
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert "handle_request" in result.stdout
+    assert "HenokAsaye" in result.stdout
+    payload = json.loads(summary.read_text(encoding="utf-8"))
+    assert payload["github_username"] == "HenokAsaye"
+    assert payload["before"] == "HEAD~1"
+    assert payload["counts"]["direct"] >= 1
+    assert any(item["classification"] == "uncertain" for item in payload["results"])
+    impact_payload = json.loads(impact_graph.read_text(encoding="utf-8"))
+    whole_payload = json.loads(whole.read_text(encoding="utf-8"))
+    assert impact_payload["version"] == 1
+    assert whole_payload["version"] == 1
+    assert "src.api::function::handle_request" in {node["id"] for node in impact_payload["nodes"]}
+    assert "CONTAINS" in {edge["kind"] for edge in whole_payload["edges"]}
+    assert "CALLS" in {edge["kind"] for edge in impact_payload["edges"]}
+    assert not (repo / "config.json").exists()
+
+
+def test_a_repository_link_is_cloned_and_the_graph_path_is_absolute(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "home"))
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    source = _repository(tmp_path)
+
+    result = runner.invoke(
+        app,
+        ["graph", "--url", source.as_uri(), "--output", "graph.json"],
+    )
+
+    saved = work / "graph.json"
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert saved.is_file()
+    assert str(saved.resolve()) in result.stdout
+    payload = json.loads(saved.read_text(encoding="utf-8"))
+    names = {node["id"] for node in payload["nodes"]}
+    assert "src.auth::function::validate_token" in names
+
+
+def test_the_session_accepts_a_repository_link(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    source = _repository(tmp_path)
+
+    reply = _session_turn(_Workspace(), source.as_uri())
+
+    assert str((work / "graph.json").resolve()) in reply
+    assert "Cloned to" in reply
+
+
+def test_graph_command_writes_the_repository_json(tmp_path: Path) -> None:
+    repo = _repository(tmp_path)
+    output = tmp_path / "graph.json"
+
+    result = runner.invoke(app, ["graph", "--root", str(repo), "--output", str(output)])
+
+    assert result.exit_code == 0, result.stdout + result.stderr
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    names = {node["id"] for node in payload["nodes"]}
+    assert "src.auth::function::validate_token" in names
+    assert "src.api::function::handle_request" in names
