@@ -7,6 +7,7 @@ import pytest
 
 from changegraph.graph.models import Node, ProgramGraph
 from changegraph.integrations import GitError, changed_symbol_ids, compare
+from changegraph.integrations.git import checkout_directory, normalize_repository_url
 from changegraph.integrations.models import FileChange, LineRange
 
 
@@ -149,6 +150,17 @@ def test_ranges_map_onto_spans_without_running_git() -> None:
     changes = (FileChange("app.py", "modified", (LineRange(5, 5),)),)
 
     assert changed_symbol_ids(graph, changes) == (module.id, second.id)
+
+
+def test_a_github_shortcut_becomes_an_https_link(tmp_path: Path, monkeypatch) -> None:
+    assert normalize_repository_url("HenokAsaye/CodeGraph") == (
+        "https://github.com/HenokAsaye/CodeGraph"
+    )
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    one = checkout_directory("https://github.com/HenokAsaye/CodeGraph")
+    other = checkout_directory("https://github.com/other/CodeGraph")
+    assert one.parent == tmp_path / "codegraph" / "repos"
+    assert one != other
 
 
 def test_a_missing_revision_is_an_error(tmp_path: Path) -> None:

@@ -1,11 +1,37 @@
 from __future__ import annotations
 
+import hashlib
+import os
+import re
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
 from changegraph.graph.models import Node, ProgramGraph
 from changegraph.integrations.models import FileChange, GitError, LineRange
+
+_GITHUB_SHORT = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def normalize_repository_url(url: str) -> str:
+    text = url.strip()
+    if text.startswith(("https://", "http://", "ssh://", "git@", "file://")):
+        return text
+    if _GITHUB_SHORT.fullmatch(text):
+        return f"https://github.com/{text}"
+    raise GitError("Enter a repository link, such as https://github.com/owner/name")
+
+
+def checkout_directory(url: str) -> Path:
+    """Return the cache folder for one remote repository."""
+
+    normalized = normalize_repository_url(url)
+    digest = hashlib.sha256(normalized.encode()).hexdigest()[:16]
+    leaf = normalized.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
+    leaf = re.sub(r"[^A-Za-z0-9._-]", "-", leaf) or "repo"
+    configured = os.environ.get("XDG_CACHE_HOME")
+    base = Path(configured) if configured else Path.home() / ".cache"
+    return base / "codegraph" / "repos" / f"{leaf}-{digest}"
 
 
 def compare(root: str | Path, before: str, after: str) -> tuple[FileChange, ...]:
