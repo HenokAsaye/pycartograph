@@ -12,6 +12,10 @@ class GitError(ValueError):
     """Git could not compare the two revisions."""
 
 
+class GitAuthError(GitError):
+    """The remote refused the clone until credentials were available."""
+
+
 @dataclass(frozen=True, slots=True)
 class LineRange:
     """Inclusive line numbers in the later revision. Lines are 1-based."""

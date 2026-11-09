@@ -1,0 +1,122 @@
+"""The interactive session is a full-screen catalog, editor, and results table."""
+
+import asyncio
+import subprocess
+from pathlib import Path
+
+from textual.widgets import DataTable, Tree
+
+from changegraph.tui import _SPLASH_ART, CodeGraphApp, SplashScreen, paint
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True, text=True)
+
+
+def _repository(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init")
+    _git(repo, "config", "user.email", "henokasaye77@gmail.com")
+    _git(repo, "config", "user.name", "HenokAsaye")
+    auth = repo / "src" / "auth.py"
+    auth.parent.mkdir()
+    auth.write_text("def validate_token(token):\n    return len(token)\n", encoding="utf-8")
+    api = repo / "src" / "api.py"
+    api.write_text(
+        "from src.auth import validate_token\n"
+        "\n"
+        "def handle_request(token):\n"
+        "    return validate_token(token)\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "src/auth.py", "src/api.py")
+    _git(repo, "commit", "-m", "add api")
+    auth.write_text("def validate_token(token):\n    return len(token.strip())\n", encoding="utf-8")
+    _git(repo, "add", "src/auth.py")
+    _git(repo, "commit", "-m", "edit validate")
+    return repo
+
+
+def test_the_title_is_colored_ascii() -> None:
+    colored = paint(_SPLASH_ART)
+
+    assert "______" in _SPLASH_ART
+    assert "______" in colored.plain
+    assert colored.spans
+    assert "[#" not in colored.plain
+
+
+def test_the_session_opens_on_the_title_then_the_workspace(tmp_path: Path) -> None:
+    async def run() -> None:
+        app = CodeGraphApp()
+        async with app.run_test(size=(100, 36)) as pilot:
+            assert isinstance(pilot.app.screen, SplashScreen)
+            assert "______" in str(pilot.app.screen.query_one("#banner").render())
+            assert "CodeGraph" in str(pilot.app.screen.query_one("#splash-name").render())
+            await pilot.press("enter")
+            await pilot.pause()
+            assert pilot.app.query_one("#catalog", Tree)
+            assert "Results" in str(pilot.app.query_one("#results-title").render())
+            assert pilot.app.query_one("#run")
+            assert pilot.app.query_one("#table", DataTable)
+
+    asyncio.run(run())
+
+
+def test_opening_a_repository_fills_the_catalog_and_results(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    repo = _repository(tmp_path)
+
+    async def run() -> None:
+        app = CodeGraphApp()
+        async with app.run_test(size=(110, 40)) as pilot:
+            await pilot.press("enter")
+            await pilot.pause()
+            pilot.app.open_location(str(repo))
+            for _ in range(50):
+                await pilot.pause(0.05)
+                if pilot.app.project is not None:
+                    break
+            assert pilot.app.project is not None
+            catalog = pilot.app.query_one("#catalog", Tree)
+            labels = [str(child.label) for child in catalog.root.children]
+            assert any("auth.py" in label for label in labels)
+            table = pilot.app.query_one("#table", DataTable)
+            title = str(pilot.app.query_one("#results-title").render())
+            assert table.row_count >= 2
+            assert "Results (" in title
+            assert "0 records" not in title
+            assert (work / "graph.json").is_file()
+            await pilot.press("ctrl+g")
+            await pilot.pause()
+            status = str(pilot.app.query_one("#status").render())
+            assert "graph.json" in status
+            assert pilot.app.query_one("#table", DataTable).row_count >= 1
+
+    asyncio.run(run())
+
+
+def test_impact_asks_for_branches_or_a_pull_request() -> None:
+    async def run() -> None:
+        app = CodeGraphApp()
+        async with app.run_test(size=(110, 40)) as pilot:
+            await pilot.press("enter")
+            await pilot.pause()
+            pilot.app.query_one("#tabs").active = "impact"
+            await pilot.pause()
+            assert pilot.app.query_one("#branch-form").display is False
+            assert pilot.app.query_one("#pull-form").display is False
+            await pilot.click("#choose-pull")
+            assert pilot.app.query_one("#pull-form").display is True
+            assert pilot.app.query_one("#branch-form").display is False
+            await pilot.click("#choose-branches")
+            assert pilot.app.query_one("#branch-form").display is True
+            assert pilot.app.query_one("#pull-form").display is False
+
+    asyncio.run(run())

@@ -7,6 +7,16 @@ import pytest
 
 from changegraph.graph.models import Node, ProgramGraph
 from changegraph.integrations import GitError, changed_symbol_ids, compare
+from changegraph.integrations.git import (
+    _PULL_REQUEST,
+    _as_branch_name,
+    _candidate_urls,
+    _git_env,
+    acquire,
+    checkout_directory,
+    normalize_repository_url,
+    resolve_comparison,
+)
 from changegraph.integrations.models import FileChange, LineRange
 
 
@@ -149,6 +159,108 @@ def test_ranges_map_onto_spans_without_running_git() -> None:
     changes = (FileChange("app.py", "modified", (LineRange(5, 5),)),)
 
     assert changed_symbol_ids(graph, changes) == (module.id, second.id)
+
+
+def test_a_github_shortcut_becomes_an_https_link(tmp_path: Path, monkeypatch) -> None:
+    assert normalize_repository_url("HenokAsaye/CodeGraph") == (
+        "https://github.com/HenokAsaye/CodeGraph"
+    )
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    one = checkout_directory("https://github.com/HenokAsaye/CodeGraph")
+    other = checkout_directory("https://github.com/other/CodeGraph")
+    assert one.parent == tmp_path / "codegraph" / "repos"
+    assert one != other
+
+
+def test_two_branch_names_select_those_revisions(tmp_path: Path) -> None:
+    repo = _repository(tmp_path)
+    _commit(repo, "src/auth.py", "def validate_token(token):\n    return token\n", "add auth")
+    base = _git(repo, "branch", "--show-current")
+    _git(repo, "checkout", "-b", "edit")
+    _commit(repo, "src/auth.py", "def validate_token(token):\n    return len(token)\n", "edit")
+
+    before, after = resolve_comparison(repo, f"{base} edit")
+
+    assert before == base
+    assert after == "edit"
+
+
+def test_one_name_is_not_a_comparison(tmp_path: Path) -> None:
+    repo = _repository(tmp_path)
+    _commit(repo, "src/auth.py", "def validate_token(token):\n    return token\n", "add auth")
+
+    with pytest.raises(GitError, match="two branches"):
+        resolve_comparison(repo, "main")
+
+
+def test_a_tree_link_is_the_branch_name(tmp_path: Path) -> None:
+    assert _as_branch_name("https://github.com/HenokAsaye/CodeGraph/tree/main") == "main"
+    assert _as_branch_name("https://github.com/HenokAsaye/CodeGraph/tree/class-bases") == (
+        "class-bases"
+    )
+    repo = _repository(tmp_path)
+    _commit(repo, "src/auth.py", "def validate_token(token):\n    return token\n", "add auth")
+    if _git(repo, "branch", "--show-current") != "main":
+        _git(repo, "branch", "-M", "main")
+    _git(repo, "checkout", "-b", "class-bases")
+    _commit(repo, "src/auth.py", "def validate_token(token):\n    return len(token)\n", "edit")
+
+    before, after = resolve_comparison(
+        repo,
+        "https://github.com/HenokAsaye/CodeGraph/tree/main "
+        "https://github.com/HenokAsaye/CodeGraph/tree/class-bases",
+    )
+
+    assert before == "main"
+    assert after == "class-bases"
+
+
+def test_a_pull_request_link_is_recognized() -> None:
+    match = _PULL_REQUEST.fullmatch("https://github.com/HenokAsaye/CodeGraph/pull/18")
+
+    assert match is not None
+    assert (match.group("owner"), match.group("repo"), match.group("number")) == (
+        "HenokAsaye",
+        "CodeGraph",
+        "18",
+    )
+    assert _PULL_REQUEST.fullmatch("main impact") is None
+
+
+def test_a_github_link_tries_ssh_before_https() -> None:
+    assert _candidate_urls("HenokAsaye/CodeGraph") == (
+        "git@github.com:HenokAsaye/CodeGraph.git",
+        "https://github.com/HenokAsaye/CodeGraph",
+    )
+    assert _candidate_urls("file:///tmp/repo") == ("file:///tmp/repo",)
+
+
+def test_a_token_is_offered_through_askpass(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    env = _git_env("secret-token")
+    script = Path(env["GIT_ASKPASS"])
+    assert env["CODEGRAPH_GITHUB_TOKEN"] == "secret-token"
+    assert script.read_text(encoding="utf-8").count("x-access-token") == 1
+    assert env["GIT_CONFIG_VALUE_0"] == ""
+
+
+def test_acquire_clones_a_link_and_updates_the_same_folder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    repo = _repository(tmp_path)
+    _commit(repo, "src/auth.py", "def validate_token(token):\n    return token\n", "add auth")
+    destination = checkout_directory(repo.as_uri())
+
+    first = acquire(repo.as_uri(), destination)
+    second = acquire(repo.as_uri(), destination)
+
+    assert first == second
+    assert (destination / "src" / "auth.py").is_file()
 
 
 def test_a_missing_revision_is_an_error(tmp_path: Path) -> None:
