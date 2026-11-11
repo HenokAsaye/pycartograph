@@ -6,16 +6,25 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 from changegraph.graph.models import Node, ProgramGraph
-from changegraph.integrations.models import FileChange, GitAuthError, GitError, LineRange
+from changegraph.integrations.models import (
+    FileChange,
+    GitAuthError,
+    GitError,
+    LineRange,
+    RemotePullRequest,
+)
 
 _GITHUB_SHORT = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_GITHUB_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}")
 _PULL_REQUEST = re.compile(
     r"https?://github\.com/"
     r"(?P<owner>[A-Za-z0-9_.-]+)/"
@@ -23,6 +32,15 @@ _PULL_REQUEST = re.compile(
     r"/pull/(?P<number>[0-9]+)/?"
 )
 _TREE_BRANCH = re.compile(r"https?://github\.com/[^/]+/[^/]+/tree/(?P<branch>.+)")
+_API_REPOSITORY = re.compile(
+    r"https://api\.github\.com/repos/"
+    r"(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)"
+)
+_WEB_REPOSITORY = re.compile(
+    r"(?:^|[/@.])github\.com[:/](?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)"
+)
+_GITHUB_API = "https://api.github.com/"
+_NO_HOOKS = ("-c", "core.hooksPath=/dev/null")
 
 
 def normalize_repository_url(url: str) -> str:
@@ -35,11 +53,21 @@ def normalize_repository_url(url: str) -> str:
 
 
 def checkout_directory(url: str) -> Path:
-    """Return the cache folder for one remote repository."""
+    """Return the cache folder for one remote repository.
+
+    Every spelling of one GitHub repository shares a folder: ``owner/name``,
+    the HTTPS link, and the SSH address.
+    """
 
     normalized = normalize_repository_url(url)
-    digest = hashlib.sha256(normalized.encode()).hexdigest()[:16]
-    leaf = normalized.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
+    found = github_owner_repo(normalized) if _on_github(normalized) else None
+    if found is None:
+        key = normalized.rstrip("/")
+        leaf = key.rsplit("/", 1)[-1].removesuffix(".git")
+    else:
+        key = f"github.com/{found[0]}/{found[1]}".lower()
+        leaf = found[1]
+    digest = hashlib.sha256(key.encode()).hexdigest()[:16]
     leaf = re.sub(r"[^A-Za-z0-9._-]", "-", leaf) or "repo"
     configured = os.environ.get("XDG_CACHE_HOME")
     base = Path(configured) if configured else Path.home() / ".cache"
@@ -50,16 +78,14 @@ def acquire(url: str, destination: Path, *, token: str | None = None) -> Path:
     """Clone a repository the caller can see, or update the clone that is already there.
 
     A GitHub link tries the SSH key already on this machine before HTTPS. The
-    saved username and email are not a login, and a rejected token is not
-    asked for again by this function.
+    token is offered to github.com over HTTPS only.
     """
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     candidates = _candidate_urls(url)
     for index, candidate in enumerate(candidates):
-        candidate_token = token if candidate.startswith(("https://", "http://")) else None
         try:
-            return _acquire_one(candidate, destination, token=candidate_token)
+            return _acquire_one(candidate, destination, token=_token_for(candidate, token))
         except GitError:
             failed_early = index < len(candidates) - 1
             if failed_early and destination.exists() and not _has_commit(destination):
@@ -90,21 +116,48 @@ def _github_ssh(url: str) -> str | None:
 
 def _acquire_one(url: str, destination: Path, *, token: str | None) -> Path:
     if _has_commit(destination):
-        _git(
-            ["git", "-C", str(destination), "pull", "--ff-only", "origin", "HEAD"],
-            token=token,
-            url=url,
-        )
+        _refresh_clone(destination, url, token)
         return destination
     if destination.exists():
         shutil.rmtree(destination)
     try:
-        _git(["git", "clone", url, str(destination)], token=token, url=url)
+        _git(
+            ["git", *_NO_HOOKS, "clone", "--quiet", "--", url, str(destination)],
+            token=token,
+            url=url,
+        )
     except GitError:
         if destination.exists():
             shutil.rmtree(destination, ignore_errors=True)
         raise
     return destination
+
+
+def _refresh_clone(destination: Path, url: str, token: str | None) -> None:
+    """Move a cached clone to the remote's current default branch.
+
+    The cache belongs to CodeGraph, so a forced update on the remote replaces
+    what is here instead of stopping the refresh.
+    """
+
+    place = str(destination)
+    _git(
+        [
+            "git",
+            "-C",
+            place,
+            "fetch",
+            "--quiet",
+            url,
+            "+HEAD:refs/codegraph/remote-head",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ],
+        token=token,
+        url=url,
+    )
+    _git(
+        ["git", *_NO_HOOKS, "-C", place, "reset", "--hard", "--quiet", "refs/codegraph/remote-head"]
+    )
 
 
 def resolve_comparison(
@@ -140,8 +193,148 @@ def _as_branch_name(text: str) -> str:
     return urllib.parse.unquote(match.group("branch"))
 
 
-def compare(root: str | Path, before: str, after: str) -> tuple[FileChange, ...]:
+def pull_request_identity(spec: str) -> tuple[str, str, int] | None:
+    """Return owner, repository, and number when ``spec`` is a pull request link."""
 
+    match = _PULL_REQUEST.fullmatch(spec.strip())
+    if match is None:
+        return None
+    return (
+        match.group("owner"),
+        match.group("repo").removesuffix(".git"),
+        int(match.group("number")),
+    )
+
+
+def github_owner_repo(text: str) -> tuple[str, str] | None:
+    """Read ``owner`` and ``name`` from a GitHub link, remote, or API URL."""
+
+    value = text.strip()
+    api = _API_REPOSITORY.match(value)
+    if api is not None:
+        return api.group("owner"), api.group("repo").removesuffix(".git")
+    web = _WEB_REPOSITORY.search(value)
+    if web is None or web.group("owner") == "repos":
+        return None
+    return web.group("owner"), web.group("repo").removesuffix(".git")
+
+
+def origin_github_repository(root: str | Path) -> tuple[str, str]:
+    """Return the GitHub repository named by this clone's origin remote."""
+
+    origin = _origin_url(Path(root))
+    found = github_owner_repo(origin) if _on_github(origin) else None
+    if found is None:
+        raise GitError("This folder has no GitHub repository to list pull requests for.")
+    return found
+
+
+def list_authored_pull_requests(
+    username: str,
+    *,
+    token: str | None = None,
+) -> tuple[RemotePullRequest, ...]:
+    """List open pull requests authored by ``username``."""
+
+    author = username.strip()
+    if not author:
+        raise GitError("Save a GitHub username with codegraph config.")
+    if _GITHUB_NAME.fullmatch(author) is None:
+        raise GitError(f"{author} is not a GitHub username.")
+    query = urllib.parse.urlencode({"q": f"author:{author} type:pr is:open", "per_page": "100"})
+    url = f"{_GITHUB_API}search/issues?{query}"
+    pages = _github_pages(
+        url,
+        token,
+        denied="GitHub did not show those pull requests. A token that can read them is required.",
+    )
+    found: list[RemotePullRequest] = []
+    for page in pages:
+        if not isinstance(page, dict) or not isinstance(page.get("items"), list):
+            raise GitError("GitHub did not return pull requests.")
+        for item in page["items"]:
+            pull = _remote_pull(item)
+            if pull is not None:
+                found.append(pull)
+    return tuple(found)
+
+
+def list_repository_pull_requests(
+    owner: str,
+    repo: str,
+    *,
+    token: str | None = None,
+) -> tuple[RemotePullRequest, ...]:
+    """List open pull requests in one GitHub repository."""
+
+    url = f"{_GITHUB_API}repos/{owner}/{repo}/pulls?state=open&per_page=100"
+    pages = _github_pages(
+        url,
+        token,
+        denied="GitHub did not show those pull requests. A token that can read them is required.",
+    )
+    repository = f"{owner}/{repo}"
+    found: list[RemotePullRequest] = []
+    for page in pages:
+        if not isinstance(page, list):
+            raise GitError("GitHub did not return pull requests.")
+        for item in page:
+            pull = _remote_pull(item, repository=repository)
+            if pull is not None:
+                found.append(pull)
+    return tuple(found)
+
+
+@contextmanager
+def revision_worktree(root: str | Path, revision: str) -> Iterator[Path]:
+    """Check out ``revision`` in a temporary worktree, then remove it.
+
+    Hooks are off, so checking out a revision runs nothing from the repository.
+    """
+
+    name = _checked_revision(revision)
+    place_root = str(root)
+    parent = Path(tempfile.mkdtemp(prefix="codegraph-"))
+    place = parent / "tree"
+    _quiet_git(["git", "-C", place_root, "worktree", "prune"])
+    try:
+        _git(
+            [
+                "git",
+                *_NO_HOOKS,
+                "-C",
+                place_root,
+                "worktree",
+                "add",
+                "--detach",
+                "--quiet",
+                str(place),
+                name,
+            ]
+        )
+        yield place
+    finally:
+        _quiet_git(["git", "-C", place_root, "worktree", "remove", "--force", str(place)])
+        shutil.rmtree(parent, ignore_errors=True)
+
+
+def compare(
+    root: str | Path,
+    before: str,
+    after: str,
+    *,
+    from_branch_point: bool = False,
+) -> tuple[FileChange, ...]:
+    """Diff two revisions.
+
+    With ``from_branch_point`` the diff starts where ``after`` split from
+    ``before``, which is what a pull request shows. Commits that landed on
+    ``before`` later are not counted as part of ``after``.
+    """
+
+    older = _checked_revision(before)
+    newer = _checked_revision(after)
+    span = [f"{older}...{newer}"] if from_branch_point else [older, newer]
     completed = subprocess.run(
         [
             "git",
@@ -152,8 +345,8 @@ def compare(root: str | Path, before: str, after: str) -> tuple[FileChange, ...]
             "--no-color",
             "--find-renames",
             "--no-ext-diff",
-            before,
-            after,
+            "--no-textconv",
+            *span,
         ],
         capture_output=True,
         text=True,
@@ -182,19 +375,53 @@ def changed_symbol_ids(
     return tuple(node.id for node in graph.nodes if _node_changed(node, grouped.get(node.path, ())))
 
 
+def _checked_revision(name: str) -> str:
+    """Refuse a name Git would read as an option, or one with spaces or control bytes."""
+
+    text = name.strip()
+    if (
+        not text
+        or text.startswith("-")
+        or any(ord(char) < 0x21 or ord(char) == 0x7F for char in text)
+    ):
+        raise GitError(f"{name!r} is not a branch or revision name.")
+    return text
+
+
 def _branch_revision(root: Path, name: str, token: str | None) -> str:
-    for candidate in (name, f"origin/{name}"):
+    branch = _checked_revision(name)
+    for candidate in (branch, f"origin/{branch}"):
         if _revision_exists(root, candidate):
             return candidate
-    _git(
-        ["git", "-C", str(root), "fetch", "origin", name],
-        token=token,
-        url="https://github.com/",
-    )
-    fetched = f"origin/{name}"
-    if _revision_exists(root, fetched):
-        return fetched
-    raise GitError(f"No branch named {name}.")
+    return _fetch_branch(root, branch, token)
+
+
+def _fetch_branch(root: Path, branch: str, token: str | None) -> str:
+    origin = _origin_url(root)
+    tracking = f"origin/{branch}"
+    try:
+        _git(
+            [
+                "git",
+                "-C",
+                str(root),
+                "fetch",
+                "--quiet",
+                "origin",
+                f"+refs/heads/{branch}:refs/remotes/{tracking}",
+            ],
+            token=_token_for(origin, token),
+            url=origin or None,
+        )
+    except GitAuthError:
+        raise
+    except GitError as exc:
+        if "couldn't find remote ref" in str(exc).lower():
+            raise GitError(f"No branch named {branch}.") from None
+        raise
+    if _revision_exists(root, tracking):
+        return tracking
+    raise GitError(f"No branch named {branch}.")
 
 
 def _pull_request_sides(
@@ -205,16 +432,26 @@ def _pull_request_sides(
     owner = pull.group("owner")
     repo = pull.group("repo").removesuffix(".git")
     number = pull.group("number")
-    base = _pull_request_base(owner, repo, number, token)
+    base = _checked_revision(_pull_request_base(owner, repo, number, token))
     head = f"refs/codegraph/pr/{number}"
+    origin = _origin_url(root)
     _git(
-        ["git", "-C", str(root), "fetch", "origin", f"pull/{number}/head:{head}"],
-        token=token,
-        url=f"https://github.com/{owner}/{repo}",
+        [
+            "git",
+            "-C",
+            str(root),
+            "fetch",
+            "--quiet",
+            "origin",
+            f"+refs/pull/{number}/head:{head}",
+            f"+refs/heads/{base}:refs/remotes/origin/{base}",
+        ],
+        token=_token_for(origin, token),
+        url=origin or f"https://github.com/{owner}/{repo}",
     )
     if not _revision_exists(root, head):
         raise GitError(f"Pull request {number} has no head commit in this clone.")
-    return _branch_revision(root, base, token), head
+    return f"origin/{base}", head
 
 
 def _pull_request_base(owner: str, repo: str, number: str, token: str | None) -> str:
@@ -227,7 +464,42 @@ def _pull_request_base(owner: str, repo: str, number: str, token: str | None) ->
 
 
 def _read_pull_request_base(owner: str, repo: str, number: str, token: str | None) -> str:
-    url = f"https://api.github.com/repos/{owner}/{repo}/pulls/{number}"
+    url = f"{_GITHUB_API}repos/{owner}/{repo}/pulls/{number}"
+    payload, _link = _github_json(
+        url,
+        token,
+        denied="GitHub did not show that pull request. A token that can read it is required.",
+    )
+    base = payload.get("base", {}).get("ref") if isinstance(payload, dict) else None
+    if not isinstance(base, str) or not base:
+        raise GitError(f"Pull request {number} has no base branch.")
+    return base
+
+
+def _github_pages(url: str, token: str | None, *, denied: str) -> list[object]:
+    try:
+        return _read_pages(url, None, denied=denied)
+    except GitAuthError:
+        if not token:
+            raise
+        return _read_pages(url, token, denied=denied)
+
+
+def _read_pages(url: str, token: str | None, *, denied: str) -> list[object]:
+    pages: list[object] = []
+    next_url: str | None = url
+    for _page in range(10):
+        if next_url is None:
+            break
+        payload, link = _github_json(next_url, token, denied=denied)
+        pages.append(payload)
+        next_url = _next_page(link)
+    return pages
+
+
+def _github_json(url: str, token: str | None, *, denied: str) -> tuple[object, str]:
+    if not url.startswith(_GITHUB_API):
+        raise GitError("Refusing to send a GitHub request outside api.github.com.")
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "codegraph",
@@ -238,23 +510,92 @@ def _read_pull_request_base(owner: str, repo: str, number: str, token: str | Non
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             payload = json.loads(response.read().decode("utf-8"))
+            link = response.headers.get("Link", "")
     except urllib.error.HTTPError as exc:
-        if exc.code in {401, 403, 404}:
+        if _rate_limited(exc):
+            if token:
+                raise GitError("GitHub's request limit was reached. Try again later.") from None
             raise GitAuthError(
-                "GitHub did not show that pull request. A token that can read it is required."
+                "GitHub's limit for requests without a token was reached. "
+                "A token raises that limit."
             ) from None
-        raise GitError(f"Could not read pull request {number}.") from None
+        if exc.code in {401, 403, 404}:
+            raise GitAuthError(denied) from None
+        raise GitError(f"GitHub answered with status {exc.code}.") from None
     except urllib.error.URLError:
-        raise GitError(f"Could not reach GitHub for pull request {number}.") from None
-    base = payload.get("base", {}).get("ref") if isinstance(payload, dict) else None
-    if not isinstance(base, str) or not base:
-        raise GitError(f"Pull request {number} has no base branch.")
-    return base
+        raise GitError("Could not reach GitHub.") from None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise GitError("GitHub returned something that is not JSON.") from None
+    if not isinstance(link, str):
+        link = ""
+    return payload, link
+
+
+def _rate_limited(exc: urllib.error.HTTPError) -> bool:
+    if exc.code not in {403, 429}:
+        return False
+    headers = exc.headers
+    return headers is not None and headers.get("X-RateLimit-Remaining") == "0"
+
+
+def _next_page(link: str) -> str | None:
+    for part in link.split(","):
+        if 'rel="next"' not in part:
+            continue
+        start = part.find("<")
+        end = part.find(">")
+        if start == -1 or end == -1:
+            continue
+        candidate = part[start + 1 : end]
+        if candidate.startswith(_GITHUB_API):
+            return candidate
+    return None
+
+
+def _remote_pull(item: object, repository: str | None = None) -> RemotePullRequest | None:
+    if not isinstance(item, dict):
+        return None
+    number = item.get("number")
+    title = item.get("title")
+    url = item.get("html_url")
+    state = item.get("state")
+    user = item.get("user")
+    author = user.get("login") if isinstance(user, dict) else None
+    if repository is None:
+        repository = _item_repository(item)
+    if (
+        not isinstance(number, int)
+        or not isinstance(title, str)
+        or not isinstance(url, str)
+        or not isinstance(author, str)
+        or not isinstance(state, str)
+        or not isinstance(repository, str)
+    ):
+        return None
+    return RemotePullRequest(number, title, url, repository, author, state)
+
+
+def _item_repository(item: dict[str, object]) -> str | None:
+    repo_url = item.get("repository_url")
+    if isinstance(repo_url, str):
+        found = github_owner_repo(repo_url)
+        if found is not None:
+            return f"{found[0]}/{found[1]}"
+    base = item.get("base")
+    if isinstance(base, dict):
+        repo = base.get("repo")
+        if isinstance(repo, dict) and isinstance(repo.get("full_name"), str):
+            return repo["full_name"]
+    return None
 
 
 def _revision_exists(root: Path, revision: str) -> bool:
+    try:
+        name = _checked_revision(revision)
+    except GitError:
+        return False
     completed = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"],
+        ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}"],
         capture_output=True,
         text=True,
         check=False,
@@ -263,7 +604,34 @@ def _revision_exists(root: Path, revision: str) -> bool:
     return completed.returncode == 0
 
 
-def _git(args: list[str], *, token: str | None, url: str) -> None:
+def _origin_url(root: Path) -> str:
+    completed = subprocess.run(
+        ["git", "-C", str(root), "remote", "get-url", "origin"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=_git_env(None),
+    )
+    return completed.stdout.strip() if completed.returncode == 0 else ""
+
+
+def _on_github(url: str) -> bool:
+    if url.startswith("git@github.com:"):
+        return True
+    return (urllib.parse.urlsplit(url).hostname or "").lower() == "github.com"
+
+
+def _token_for(url: str, token: str | None) -> str | None:
+    """Offer the GitHub token to github.com over HTTPS and to nothing else."""
+
+    if not token:
+        return None
+    if urllib.parse.urlsplit(url).scheme != "https" or not _on_github(url):
+        return None
+    return token
+
+
+def _git(args: list[str], *, token: str | None = None, url: str | None = None) -> None:
     completed = subprocess.run(
         args,
         capture_output=True,
@@ -274,9 +642,13 @@ def _git(args: list[str], *, token: str | None, url: str) -> None:
     if completed.returncode == 0:
         return
     message = completed.stderr.strip() or "git failed"
-    if _auth_failure(url, message):
+    if url is not None and _auth_failure(url, message):
         raise GitAuthError(message)
     raise GitError(message)
+
+
+def _quiet_git(args: list[str]) -> None:
+    subprocess.run(args, capture_output=True, text=True, check=False, env=_git_env(None))
 
 
 def _has_commit(destination: Path) -> bool:
@@ -309,6 +681,7 @@ def _askpass_program() -> Path:
     base = Path(configured) if configured else Path.home() / ".cache"
     path = base / "codegraph" / "askpass.sh"
     path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.chmod(0o700)
     path.write_text(
         "#!/bin/sh\n"
         'case "$1" in\n'
