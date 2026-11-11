@@ -31,3 +31,13 @@ class FileChange:
     path: str
     status: ChangeStatus
     ranges: tuple[LineRange, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RemotePullRequest:
+    number: int
+    title: str
+    url: str
+    repository: str
+    author: str
+    state: str
