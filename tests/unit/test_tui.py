@@ -38,6 +38,14 @@ def _repository(tmp_path: Path) -> Path:
     return repo
 
 
+async def _settle(pilot) -> None:
+    for _ in range(100):
+        await pilot.pause(0.05)
+        if not pilot.app.busy:
+            return
+    raise AssertionError("the task never finished")
+
+
 def test_the_title_is_colored_ascii() -> None:
     colored = paint(_SPLASH_ART)
 
@@ -79,11 +87,14 @@ def test_opening_a_repository_fills_the_catalog_and_results(
             await pilot.press("enter")
             await pilot.pause()
             pilot.app.open_location(str(repo))
-            for _ in range(50):
-                await pilot.pause(0.05)
-                if pilot.app.project is not None:
-                    break
+            assert pilot.app.busy
+            assert pilot.app.query_one("#results").loading
+            assert pilot.app.query_one("#run").disabled
+            pilot.app.open_location(str(repo))
+            await _settle(pilot)
             assert pilot.app.project is not None
+            assert not pilot.app.query_one("#results").loading
+            assert not pilot.app.query_one("#run").disabled
             catalog = pilot.app.query_one("#catalog", Tree)
             labels = [str(child.label) for child in catalog.root.children]
             assert any("auth.py" in label for label in labels)
@@ -94,7 +105,7 @@ def test_opening_a_repository_fills_the_catalog_and_results(
             assert "0 records" not in title
             assert (work / "graph.json").is_file()
             await pilot.press("ctrl+g")
-            await pilot.pause()
+            await _settle(pilot)
             status = str(pilot.app.query_one("#status").render())
             assert "graph.json" in status
             assert pilot.app.query_one("#table", DataTable).row_count >= 1
@@ -115,6 +126,8 @@ def test_impact_asks_for_branches_or_a_pull_request() -> None:
             await pilot.click("#choose-pull")
             assert pilot.app.query_one("#pull-form").display is True
             assert pilot.app.query_one("#branch-form").display is False
+            assert pilot.app.query_one("#list-mine")
+            assert pilot.app.query_one("#list-repository")
             await pilot.click("#choose-branches")
             assert pilot.app.query_one("#branch-form").display is True
             assert pilot.app.query_one("#pull-form").display is False
