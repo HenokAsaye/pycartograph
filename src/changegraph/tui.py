@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 from rich.text import Text
@@ -19,12 +21,33 @@ from textual.widgets import (
     Tree,
 )
 
-from changegraph.project import Project, ProjectAuthError, ProjectError, RevisionReport
+from changegraph.project import (
+    Project,
+    ProjectAuthError,
+    ProjectError,
+    PullRequest,
+    RevisionReport,
+    pull_request_identity,
+)
+from changegraph.reports import summary_json, write_output
+from changegraph.settings import (
+    Identity,
+    acceptable_email,
+    acceptable_name,
+    load_identity,
+    load_token,
+    save_identity,
+    save_token,
+    token_path,
+)
 
 _GOLD = "#e6b325"
 _TEAL = "#14635c"
 _INK = "#101010"
 _PAPER = "#f4f4f4"
+
+_SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+_BUSY_BUTTONS = ("#run", "#graph", "#list-mine", "#list-repository")
 
 _PALETTE = (
     "#ffe08a",
@@ -121,15 +144,14 @@ class TokenScreen(ModalScreen[str | None]):
     BINDINGS = [Binding("escape", "cancel", show=False)]
 
     def compose(self) -> ComposeResult:
-        from changegraph.cli import _token_path
-
         with Vertical(id="dialog"):
-            yield Label("This repository needs a token that can read it.")
+            yield Label("GitHub needs a token that can read this.")
             yield Label("Paste the value that starts with ghp_ or github_pat_.")
-            yield Label(str(_token_path()), id="token-path")
+            yield Label("Once GitHub accepts it, it is saved at:")
+            yield Label(str(token_path()), id="token-path")
             yield Input(placeholder="ghp_… or github_pat_…", id="token")
             with Horizontal(id="dialog-actions"):
-                yield Button("Save", id="save", variant="warning")
+                yield Button("Use token", id="save", variant="warning")
                 yield Button("Cancel", id="cancel")
 
     def on_mount(self) -> None:
@@ -169,9 +191,7 @@ class ConfigScreen(ModalScreen[bool]):
                 yield Button("Cancel", id="cancel")
 
     def on_mount(self) -> None:
-        from changegraph.cli import _load_identity
-
-        current = _load_identity()
+        current = load_identity()
         if current is not None:
             self.query_one("#username", Input).value = current.username
             self.query_one("#email", Input).value = current.email
@@ -187,16 +207,18 @@ class ConfigScreen(ModalScreen[bool]):
         self.dismiss(False)
 
     def _save(self) -> None:
-        from changegraph.cli import Identity, _acceptable_email, _acceptable_name, _save_identity
-
         username = self.query_one("#username", Input).value.strip()
         email = self.query_one("#email", Input).value.strip()
-        if not _acceptable_name(username) or not _acceptable_email(email):
+        if not acceptable_name(username) or not acceptable_email(email):
             self.query_one("#config-error", Label).update(
-                "The username needs no spaces. The email needs an @ and a domain."
+                "Use a GitHub username, and an email with an @ and a domain."
             )
             return
-        path = _save_identity(Identity(username, email))
+        try:
+            path = save_identity(Identity(username, email))
+        except OSError as exc:
+            self.query_one("#config-error", Label).update(f"Could not save: {exc}")
+            return
         self.app.notify(f"Saved to {path}", title="Config")
         self.dismiss(True)
 
@@ -212,7 +234,9 @@ class HelpScreen(ModalScreen[None]):
                 "The catalog lists files. Select one to see its symbols.\n"
                 "Select a symbol to see the edges that leave it.\n"
                 "Impact asks you to choose Branches or Pull request.\n"
+                "Mine lists your open pull requests. This repository lists its open ones.\n"
                 "A pull request is compared with the branch it was opened against.\n"
+                "While a task runs, the status line shows each stage and the time so far.\n"
                 "\n"
                 "q     leave\n"
                 "f1    this help\n"
@@ -308,6 +332,13 @@ class CodeGraphApp(App[None]):
         color: #1a1200;
         text-style: bold;
     }}
+    #pull-lists {{
+        height: 3;
+    }}
+    #list-mine, #list-repository {{
+        width: 1fr;
+        margin: 0 1;
+    }}
     #status {{
         height: 1;
         color: #f0d78c;
@@ -322,6 +353,10 @@ class CodeGraphApp(App[None]):
         height: 1;
         color: {_PAPER};
         padding: 0 1;
+    }}
+    #graph:disabled, #run:disabled {{
+        background: #3a3a3a;
+        color: #8a8a8a;
     }}
     #graph, #run {{
         width: 14;
@@ -436,6 +471,11 @@ class CodeGraphApp(App[None]):
         self.project: Project | None = None
         self._ticket = 0
         self._impact_mode = ""
+        self._pull_urls: dict[str, str] = {}
+        self._busy = False
+        self._activity = ""
+        self._started = 0.0
+        self._frame = 0
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="body"):
@@ -464,6 +504,9 @@ class CodeGraphApp(App[None]):
                                     placeholder="https://github.com/owner/name/pull/18",
                                     id="pull-link",
                                 )
+                                with Horizontal(id="pull-lists"):
+                                    yield Button("Mine", id="list-mine")
+                                    yield Button("This repository", id="list-repository")
                             yield Static(id="impact-note")
                     yield Label("", id="status")
                 with Vertical(id="results"):
@@ -484,7 +527,14 @@ class CodeGraphApp(App[None]):
         self._set_table(("Item", "Count"), [])
         self._status(self._who())
         self._choose_impact("")
+        self.set_interval(0.1, self._spin)
         self.push_screen(SplashScreen())
+
+    @property
+    def busy(self) -> bool:
+        """True while a repository, graph, pull request list, or impact task runs."""
+
+        return self._busy
 
     def on_tree_node_selected(self, event: Tree.NodeSelected[tuple[str, str] | None]) -> None:
         data = event.node.data
@@ -502,10 +552,23 @@ class CodeGraphApp(App[None]):
             self._choose_impact("branches")
         elif event.button.id == "choose-pull":
             self._choose_impact("pull")
+        elif event.button.id == "list-mine":
+            self._list_pulls("mine")
+        elif event.button.id == "list-repository":
+            self._list_pulls("repository")
         elif event.button.id == "graph":
             self.action_save_graph()
         elif event.button.id == "run":
             self.action_run()
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        url = self._pull_urls.get(str(event.row_key.value))
+        if not url:
+            return
+        self.query_one(TabbedContent).active = "impact"
+        self._choose_impact("pull")
+        self.query_one("#pull-link", Input).value = url
+        self._status(f"Selected {url}. Press Run to measure it.")
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id == "link":
@@ -538,11 +601,34 @@ class CodeGraphApp(App[None]):
         self.open_location(text)
 
     def action_save_graph(self) -> None:
-        if self.project is None:
+        project = self.project
+        if project is None:
             self._status("Open a repository first.")
             return
-        nodes, edges, path = self._write_graph(self.project)
-        self._show_whole_graph(self.project)
+        ticket = self._begin("Writing graph.json")
+        if ticket is None:
+            return
+        self._launch(ticket, lambda: self._graph_worker(project, ticket))
+
+    def _graph_worker(self, project: Project, ticket: int) -> None:
+        try:
+            nodes, edges, path = self._write_graph(project)
+        except OSError as exc:
+            self.call_from_thread(self._fail, ticket, f"Could not write graph.json: {exc}")
+            return
+        self.call_from_thread(self._show_saved_graph, ticket, project, nodes, edges, path)
+
+    def _show_saved_graph(
+        self,
+        ticket: int,
+        project: Project,
+        nodes: int,
+        edges: int,
+        path: Path,
+    ) -> None:
+        if not self._end(ticket):
+            return
+        self._show_whole_graph(project)
         detail = wordmark_text()
         detail.append(f"\n{nodes} symbols, {edges} edges\n{path}")
         self.query_one("#editor", Static).update(detail)
@@ -550,9 +636,6 @@ class CodeGraphApp(App[None]):
         self.notify(f"Saved to {path}", title="Graph")
 
     def action_impact(self) -> None:
-        if self.project is None:
-            self._status("Open a repository first.")
-            return
         self.query_one(TabbedContent).active = "impact"
         if self._impact_mode == "pull":
             spec = self.query_one("#pull-link", Input).value.strip()
@@ -563,6 +646,9 @@ class CodeGraphApp(App[None]):
                 self.query_one("#pull-link", Input).focus()
                 return
         elif self._impact_mode == "branches":
+            if self.project is None:
+                self._status("Open a repository first.")
+                return
             base = self.query_one("#base-branch", Input).value.strip()
             new = self.query_one("#new-branch", Input).value.strip()
             if not base or not new:
@@ -599,6 +685,7 @@ class CodeGraphApp(App[None]):
         elif mode == "pull":
             note = (
                 "The pull request is compared with the branch it was opened against.\n"
+                "Paste a link, or choose Mine or This repository and select a row.\n"
                 "That base branch comes from the pull request. You do not type it.\n"
                 "Uncertain means a candidate or an unresolved edge.\n"
                 "A missing symbol is not proof the change is safe."
@@ -607,27 +694,21 @@ class CodeGraphApp(App[None]):
         self.query_one("#impact-note", Static).update(note)
 
     def open_location(self, text: str, token: str | None = None) -> None:
-        ticket = self._next_ticket()
-        self._status("Opening the repository")
-        self.run_worker(
-            lambda: self._open_worker(text, token, ticket),
-            thread=True,
-            exclusive=True,
-            group="work",
-            exit_on_error=False,
-        )
+        ticket = self._begin("Opening the repository")
+        if ticket is None:
+            return
+        self._launch(ticket, lambda: self._open_worker(text, token, ticket))
 
     def _open_worker(self, text: str, token: str | None, ticket: int) -> None:
-        from changegraph.cli import _load_token
-
         location = Path(text).expanduser()
+        progress = self._progress(ticket)
         try:
             if location.exists():
-                project = Project.open(location)
+                project = Project.open(location, progress=progress)
                 cloned = False
             else:
-                chosen = token if token is not None else _load_token()
-                project = Project.open_link(text, token=chosen)
+                chosen = token if token is not None else load_token()
+                project = Project.open_link(text, token=chosen, progress=progress)
                 cloned = True
         except ProjectAuthError as exc:
             if token is not None:
@@ -642,35 +723,113 @@ class CodeGraphApp(App[None]):
         except ProjectError as exc:
             self.call_from_thread(self._fail, ticket, str(exc))
             return
-        self.call_from_thread(self._show_project, ticket, project, cloned)
+        self._keep_token(token)
+        progress("Writing graph.json")
+        try:
+            nodes, edges, path = self._write_graph(project)
+        except OSError as exc:
+            self.call_from_thread(self._fail, ticket, f"Could not write graph.json: {exc}")
+            return
+        self.call_from_thread(self._show_project, ticket, project, cloned, nodes, edges, path)
+
+    def _list_pulls(self, kind: str, token: str | None = None) -> None:
+        if kind == "repository" and self.project is None:
+            self._status("Open a repository first.")
+            return
+        self.query_one(TabbedContent).active = "impact"
+        self._choose_impact("pull")
+        project = self.project
+        ticket = self._begin("Asking GitHub for open pull requests")
+        if ticket is None:
+            return
+        self._launch(ticket, lambda: self._list_worker(kind, project, token, ticket))
+
+    def _list_worker(
+        self,
+        kind: str,
+        project: Project | None,
+        token: str | None,
+        ticket: int,
+    ) -> None:
+        chosen = token if token is not None else load_token()
+        try:
+            if kind == "mine":
+                identity = load_identity()
+                if identity is None:
+                    raise ProjectError("Save a GitHub username with codegraph config.")
+                found = Project.authored_pull_requests(identity.username, token=chosen)
+            elif project is None:
+                raise ProjectError("Open a repository first.")
+            else:
+                found = project.repository_pull_requests(token=chosen)
+        except ProjectAuthError as exc:
+            if token is not None:
+                self.call_from_thread(self._fail, ticket, f"That token was not accepted. {exc}")
+                return
+            self.call_from_thread(
+                self._ask_for_token,
+                ticket,
+                lambda saved: self._list_pulls(kind, saved),
+            )
+            return
+        except ProjectError as exc:
+            self.call_from_thread(self._fail, ticket, str(exc))
+            return
+        self._keep_token(token)
+        self.call_from_thread(self._show_pulls, ticket, found)
+
+    def _show_pulls(self, ticket: int, found: tuple[PullRequest, ...]) -> None:
+        if not self._end(ticket):
+            return
+        self._pull_urls = {item.url: item.url for item in found}
+        rows = [(str(item.number), item.repository, item.title, item.author) for item in found]
+        table = self.query_one("#table", DataTable)
+        table.clear(columns=True)
+        for name in ("Number", "Repository", "Title", "Author"):
+            table.add_column(name, key=name)
+        for item, row in zip(found, rows, strict=True):
+            table.add_row(*row, key=item.url)
+        title = self.query_one("#results-title", Label)
+        noun = "pull request" if len(found) == 1 else "pull requests"
+        title.update(f"Results ({len(found)} {noun})")
+        if not found:
+            self._status("No open pull requests.")
+            return
+        self._status("Select a pull request, then press Run.")
 
     def _start_impact(self, spec: str, token: str | None) -> None:
-        if self.project is None:
+        if self.project is None and pull_request_identity(spec) is None:
             self._status("Open a repository first.")
             return
         project = self.project
-        ticket = self._next_ticket()
-        self._status(f"Comparing {spec}")
-        self.run_worker(
-            lambda: self._impact_worker(project, spec, token, ticket),
-            thread=True,
-            exclusive=True,
-            group="work",
-            exit_on_error=False,
-        )
+        ticket = self._begin(f"Comparing {spec}")
+        if ticket is None:
+            return
+        self._launch(ticket, lambda: self._impact_worker(project, spec, token, ticket))
 
     def _impact_worker(
         self,
-        project: Project,
+        project: Project | None,
         spec: str,
         token: str | None,
         ticket: int,
     ) -> None:
-        from changegraph.cli import _load_identity, _load_token, _store, _summary_json
-
+        progress = self._progress(ticket)
+        chosen = token if token is not None else load_token()
         try:
-            chosen = token if token is not None else _load_token()
-            report = project.compare_request(spec, token=chosen)
+            identity = pull_request_identity(spec)
+            if identity is not None and project is None:
+                owner, repo, _number = identity
+                project = Project.open_link(
+                    f"https://github.com/{owner}/{repo}",
+                    token=chosen,
+                    progress=progress,
+                )
+            if project is None:
+                raise ProjectError("Open a repository first.")
+            if identity is not None:
+                project = project.for_pull_request(spec, token=chosen, progress=progress)
+            report = project.compare_request(spec, token=chosen, progress=progress)
         except ProjectAuthError as exc:
             if token is not None:
                 self.call_from_thread(self._fail, ticket, f"That token was not accepted. {exc}")
@@ -684,17 +843,28 @@ class CodeGraphApp(App[None]):
         except ProjectError as exc:
             self.call_from_thread(self._fail, ticket, str(exc))
             return
-        summary = Path.cwd() / "impact.json"
-        graph_path = Path.cwd() / "impact-graph.json"
-        _store(summary, _summary_json(report, _load_identity()), confirm=False)
-        _store(graph_path, project.impact_graph_json(report.impact), confirm=False)
-        self.call_from_thread(self._show_impact, ticket, report, summary, graph_path)
+        self._keep_token(token)
+        progress("Writing impact.json and impact-graph.json")
+        try:
+            summary = write_output(Path("impact.json"), summary_json(report))
+            graph_path = write_output(Path("impact-graph.json"), project.impact_graph_json(report))
+        except OSError as exc:
+            self.call_from_thread(self._fail, ticket, f"Could not write the impact JSON: {exc}")
+            return
+        self.call_from_thread(self._show_impact, ticket, report, summary, graph_path, project)
 
-    def _show_project(self, ticket: int, project: Project, cloned: bool) -> None:
-        if ticket != self._ticket:
+    def _show_project(
+        self,
+        ticket: int,
+        project: Project,
+        cloned: bool,
+        nodes: int,
+        edges: int,
+        path: Path,
+    ) -> None:
+        if not self._end(ticket):
             return
         self.project = project
-        nodes, edges, path = self._write_graph(project)
         self._fill_catalog(project)
         self._show_stats(project)
         editor = self.query_one("#editor", Static)
@@ -715,9 +885,13 @@ class CodeGraphApp(App[None]):
         report: RevisionReport,
         summary: Path,
         graph_path: Path,
+        project: Project | None = None,
     ) -> None:
-        if ticket != self._ticket:
+        if not self._end(ticket):
             return
+        if project is not None and project is not self.project:
+            self.project = project
+            self._fill_catalog(project)
         rows: list[tuple[Text | str, str, str, str]] = []
         for item in report.files:
             color = {"added": "green", "removed": "red", "modified": "yellow"}.get(
@@ -832,11 +1006,12 @@ class CodeGraphApp(App[None]):
         self.query_one("#editor", Static).update(detail)
 
     def _write_graph(self, project: Project) -> tuple[int, int, Path]:
-        from changegraph.cli import _save_graph
-
-        return _save_graph(project, Path("graph.json"), confirm=False)
+        graph = project.graph()
+        path = write_output(Path("graph.json"), project.graph_json())
+        return len(graph.nodes), len(graph.edges), path
 
     def _set_table(self, columns: tuple[str, ...], rows: list[tuple[object, ...]]) -> None:
+        self._pull_urls = {}
         table = self.query_one("#table", DataTable)
         table.clear(columns=True)
         for name in columns:
@@ -862,41 +1037,108 @@ class CodeGraphApp(App[None]):
             )
         self._set_table(("Kind", "Source", "Target", "State", "Line"), rows)
 
-    def _ask_for_token(self, ticket: int, resume: object) -> None:
-        if ticket != self._ticket:
+    def _ask_for_token(self, ticket: int, resume: Callable[[str], None]) -> None:
+        if not self._end(ticket):
             return
 
         def after(token: str | None) -> None:
-            if ticket != self._ticket:
-                return
             if not token:
-                self._status("No token was saved, so the repository stays closed.")
+                self._status("No token was given, so GitHub was not asked again.")
                 return
-            from changegraph.cli import _save_token
-
-            _save_token(token)
-            if callable(resume):
-                resume(token)
+            resume(token)
 
         self.push_screen(TokenScreen(), after)
 
     def _fail(self, ticket: int, message: str) -> None:
-        if ticket != self._ticket:
+        if not self._end(ticket):
             return
         self._status(message)
         self.notify(message, title="Could not finish", severity="error", timeout=8)
 
-    def _next_ticket(self) -> int:
+    def _begin(self, message: str) -> int | None:
+        """Enter the busy state, or refuse when a task is already running."""
+
+        if self._busy:
+            self.notify(
+                f"Still working: {self._activity}. Wait until it finishes.",
+                title="Busy",
+                severity="warning",
+            )
+            return None
         self._ticket += 1
+        self._busy = True
+        self._activity = message
+        self._started = time.monotonic()
+        self.query_one("#results").loading = True
+        for name in _BUSY_BUTTONS:
+            self.query_one(name, Button).disabled = True
+        self._spin()
         return self._ticket
+
+    def _end(self, ticket: int) -> bool:
+        """Leave the busy state. Returns False for a task that is no longer current."""
+
+        if ticket != self._ticket:
+            return False
+        self._busy = False
+        self._activity = ""
+        self.query_one("#results").loading = False
+        for name in _BUSY_BUTTONS:
+            self.query_one(name, Button).disabled = False
+        return True
+
+    def _launch(self, ticket: int, job: Callable[[], None]) -> None:
+        def guarded() -> None:
+            try:
+                job()
+            except Exception as exc:
+                self._from_worker(self._fail, ticket, f"Something went wrong: {exc}")
+
+        self.run_worker(guarded, thread=True, exclusive=True, group="work", exit_on_error=False)
+
+    def _progress(self, ticket: int) -> Callable[[str], None]:
+        """Return a callback a worker thread uses to name the stage it has reached."""
+
+        def report(message: str) -> None:
+            self._from_worker(self._step, ticket, message)
+
+        return report
+
+    def _from_worker(self, callback: Callable[..., object], *args: object) -> None:
+        try:
+            self.call_from_thread(callback, *args)
+        except RuntimeError:
+            pass
+
+    def _step(self, ticket: int, message: str) -> None:
+        if ticket == self._ticket and self._busy:
+            self._activity = message
+            self._spin()
+
+    def _spin(self) -> None:
+        if not self._busy:
+            return
+        self._frame = (self._frame + 1) % len(_SPINNER)
+        elapsed = int(time.monotonic() - self._started)
+        self.query_one("#status", Label).update(
+            Text(f"{_SPINNER[self._frame]} {self._activity}…  {elapsed}s", style="bold #2ec4b6")
+        )
+
+    def _keep_token(self, token: str | None) -> None:
+        """Save a pasted token once GitHub has accepted it."""
+
+        if token is None:
+            return
+        try:
+            save_token(token)
+        except OSError as exc:
+            self._from_worker(self.notify, f"Could not save the token: {exc}")
 
     def _status(self, message: str) -> None:
         self.query_one("#status", Label).update(Text(message, style="#f0d78c"))
 
     def _who(self) -> str:
-        from changegraph.cli import _load_identity
-
-        identity = _load_identity()
+        identity = load_identity()
         who = "name not saved yet" if identity is None else identity.username
         return f"{who}  ·  {Path.cwd()}"
 
