@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from changegraph.cli import _session_turn, _Workspace, app
+from changegraph.cli import app
 
 runner = CliRunner()
 
@@ -146,7 +146,11 @@ def test_impact_writes_text_json_and_both_graphs(
     assert "handle_request" in result.stdout
     assert "HenokAsaye" in result.stdout
     payload = json.loads(summary.read_text(encoding="utf-8"))
-    assert payload["github_username"] == "HenokAsaye"
+    assert "github_username" not in payload
+    assert "github_email" not in payload
+    saved = json.loads((home / "codegraph" / "config.json").read_text(encoding="utf-8"))
+    assert saved["github_username"] == "HenokAsaye"
+    assert saved["github_email"] == "henokasaye77@gmail.com"
     assert payload["before"] == "HEAD~1"
     assert payload["counts"]["direct"] >= 1
     assert any(item["classification"] == "uncertain" for item in payload["results"])
@@ -185,20 +189,49 @@ def test_a_repository_link_is_cloned_and_the_graph_path_is_absolute(
     assert "src.auth::function::validate_token" in names
 
 
-def test_the_session_accepts_a_repository_link(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    work = tmp_path / "work"
-    work.mkdir()
-    monkeypatch.chdir(work)
-    source = _repository(tmp_path)
+def test_a_pull_request_link_with_a_second_revision_is_refused(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app,
+        ["impact", "https://github.com/owner/name/pull/18", "HEAD", "--root", str(tmp_path)],
+    )
 
-    reply = _session_turn(_Workspace(), source.as_uri())
+    assert result.exit_code == 1
+    assert "link alone" in result.stderr
 
-    assert str((work / "graph.json").resolve()) in reply
-    assert "Cloned to" in reply
+
+def test_an_option_shaped_revision_is_refused_and_writes_nothing(tmp_path: Path) -> None:
+    repo = _repository(tmp_path)
+    planted = tmp_path / "planted.txt"
+
+    result = runner.invoke(
+        app,
+        [
+            "impact",
+            "--root",
+            str(repo),
+            "--graph",
+            str(tmp_path / "impact-graph.json"),
+            "--",
+            f"--output={planted}",
+            "HEAD",
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "not a branch or revision name" in result.stderr
+    assert not planted.exists()
+
+
+def test_the_tui_and_cli_share_settings_instead_of_cli_privates() -> None:
+    source = Path("src/changegraph/tui.py").read_text(encoding="utf-8")
+    imported = {
+        node.module
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.ImportFrom) and node.module
+    }
+
+    assert "changegraph.cli" not in imported
+    assert not any(name.startswith("changegraph.integrations") for name in imported)
 
 
 def test_graph_command_writes_the_repository_json(tmp_path: Path) -> None:
