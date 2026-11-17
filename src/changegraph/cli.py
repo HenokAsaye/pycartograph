@@ -35,6 +35,7 @@ from changegraph.settings import (
     save_token,
     token_path,
 )
+from changegraph.view.server import Viewer
 
 _T = TypeVar("_T")
 
@@ -43,6 +44,7 @@ app = typer.Typer(
     help=(
         "[bold]Read a Python repository and see what a change can reach.[/bold]\n\n"
         "Run it with no command and paste a repository link. "
+        "codegraph view draws a graph JSON file in a local page. "
         "The GitHub name, email, and token stay on this machine."
     ),
     rich_markup_mode="rich",
@@ -191,6 +193,29 @@ def graph(
     if url and root is not None:
         _fail("Pass a repository link or a local folder, not both.")
     _write_whole_graph(Path("graph.json") if output is None else output, root, url=url)
+
+
+@app.command()
+def view(
+    graph: Annotated[
+        Path | None,
+        typer.Argument(help="Version 1 graph JSON to draw. You can also open a file in the page."),
+    ] = None,
+    port: Annotated[
+        int,
+        typer.Option("--port", help="Port on this machine. The default asks for a free one."),
+    ] = 0,
+) -> None:
+    """Open the local page that draws a version 1 graph JSON file."""
+
+    if graph is not None and not graph.is_file():
+        _fail(f"No graph file at {graph}.")
+    viewer = Viewer(graph, port=port)
+    console.print(f"Drawing at {viewer.url}")
+    try:
+        viewer.serve()
+    except KeyboardInterrupt:
+        console.print("\nBye.")
 
 
 @app.command("impact")
