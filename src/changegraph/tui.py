@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+import webbrowser
 from collections.abc import Callable
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from textual.widgets import (
     Footer,
     Input,
     Label,
+    RichLog,
     Static,
     TabbedContent,
     TabPane,
@@ -40,6 +42,7 @@ from changegraph.settings import (
     save_token,
     token_path,
 )
+from changegraph.view.server import Viewer
 
 _GOLD = "#e6b325"
 _TEAL = "#14635c"
@@ -47,7 +50,7 @@ _INK = "#101010"
 _PAPER = "#f4f4f4"
 
 _SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-_BUSY_BUTTONS = ("#run", "#graph", "#list-mine", "#list-repository")
+_BUSY_BUTTONS = ("#run", "#graph", "#visualize", "#list-mine", "#list-repository")
 
 _PALETTE = (
     "#ffe08a",
@@ -105,7 +108,7 @@ class SplashScreen(Screen[None]):
 
     BINDINGS = [
         Binding(key, "stay", show=False, priority=True)
-        for key in ("q", "ctrl+q", "f1", "f2", "f3", "f4", "f5", "ctrl+o", "ctrl+g")
+        for key in ("q", "ctrl+q", "f1", "f2", "f3", "f4", "f5", "f6", "ctrl+o", "ctrl+g")
     ]
 
     def __init__(self) -> None:
@@ -277,6 +280,7 @@ class CodeGraphApp(App[None]):
         Binding("f3", "impact", "Impact", key_display="f3", priority=True),
         Binding("f4", "config", "Config", key_display="f4"),
         Binding("f5", "run", "Run", key_display="f5"),
+        Binding("f6", "visualize", "Visualize", key_display="f6"),
     ]
     CSS = f"""
     Screen {{
@@ -312,8 +316,19 @@ class CodeGraphApp(App[None]):
         border-title-style: bold;
     }}
     #editor {{
-        height: 1fr;
+        height: auto;
         padding: 1 2;
+    }}
+    #log {{
+        height: 1fr;
+        background: {_INK};
+        color: #d7d0b4;
+        padding: 0 1;
+        border-top: solid #3a3a3a;
+        border-title-color: {_GOLD};
+        border-title-align: left;
+        scrollbar-background: {_INK};
+        scrollbar-color: {_GOLD};
     }}
     .branch-label {{
         height: 1;
@@ -354,11 +369,11 @@ class CodeGraphApp(App[None]):
         color: {_PAPER};
         padding: 0 1;
     }}
-    #graph:disabled, #run:disabled {{
+    #graph:disabled, #run:disabled, #visualize:disabled {{
         background: #3a3a3a;
         color: #8a8a8a;
     }}
-    #graph, #run {{
+    #graph, #run, #visualize {{
         width: 14;
         min-width: 14;
         height: 1;
@@ -370,7 +385,11 @@ class CodeGraphApp(App[None]):
         color: #1a1200;
         text-style: bold;
     }}
-    #graph:hover, #run:hover {{
+    #visualize {{
+        width: 16;
+        min-width: 16;
+    }}
+    #graph:hover, #run:hover, #visualize:hover {{
         background: #ffd15a;
     }}
     #table {{
@@ -476,6 +495,8 @@ class CodeGraphApp(App[None]):
         self._activity = ""
         self._started = 0.0
         self._frame = 0
+        self._log_last = ""
+        self._viewer: Viewer | None = None
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="body"):
@@ -508,11 +529,13 @@ class CodeGraphApp(App[None]):
                                     yield Button("Mine", id="list-mine")
                                     yield Button("This repository", id="list-repository")
                             yield Static(id="impact-note")
+                    yield RichLog(id="log", highlight=False, markup=False, wrap=True, max_lines=400)
                     yield Label("", id="status")
                 with Vertical(id="results"):
                     with Horizontal(id="results-bar"):
                         yield Label("Results (0 records)", id="results-title")
                         yield Button("Graph", id="graph")
+                        yield Button("Visualize", id="visualize")
                         yield Button("Run", id="run")
                     yield DataTable(id="table", cursor_type="row", zebra_stripes=True)
         yield Footer()
@@ -523,6 +546,7 @@ class CodeGraphApp(App[None]):
         catalog.root.expand()
         catalog.show_root = True
         self.query_one("#workspace").border_title = "Workspace"
+        self.query_one("#log").border_title = "Activity"
         self.query_one("#results").border_title = "Results"
         self._set_table(("Item", "Count"), [])
         self._status(self._who())
@@ -558,6 +582,8 @@ class CodeGraphApp(App[None]):
             self._list_pulls("repository")
         elif event.button.id == "graph":
             self.action_save_graph()
+        elif event.button.id == "visualize":
+            self.action_visualize()
         elif event.button.id == "run":
             self.action_run()
 
@@ -599,6 +625,41 @@ class CodeGraphApp(App[None]):
             self.action_focus_open()
             return
         self.open_location(text)
+
+    def action_visualize(self) -> None:
+        """Open graph.json from this folder in the local drawing page."""
+
+        path = Path("graph.json")
+        project = self.project
+        if project is not None:
+            try:
+                path = write_output(path, project.graph_json())
+            except OSError as exc:
+                self._status(f"Could not write graph.json: {exc}")
+                return
+        elif not path.is_file():
+            self._status("No graph.json in this folder. Open a repository first.")
+            return
+        else:
+            path = path.resolve()
+        self._show_viewer(path)
+
+    def _show_viewer(self, path: Path) -> None:
+        viewer = self._viewer
+        if viewer is None or viewer.graph != path:
+            if viewer is not None:
+                viewer.close()
+            viewer = Viewer(path)
+            viewer.start()
+            self._viewer = viewer
+        webbrowser.open(viewer.url)
+        self._status(f"Drawing {path.name} at {viewer.url}")
+
+    def on_unmount(self) -> None:
+        viewer = self._viewer
+        self._viewer = None
+        if viewer is not None:
+            viewer.close()
 
     def action_save_graph(self) -> None:
         project = self.project
@@ -1069,6 +1130,7 @@ class CodeGraphApp(App[None]):
         self._busy = True
         self._activity = message
         self._started = time.monotonic()
+        self._note(message)
         self.query_one("#results").loading = True
         for name in _BUSY_BUTTONS:
             self.query_one(name, Button).disabled = True
@@ -1113,6 +1175,7 @@ class CodeGraphApp(App[None]):
     def _step(self, ticket: int, message: str) -> None:
         if ticket == self._ticket and self._busy:
             self._activity = message
+            self._note(message)
             self._spin()
 
     def _spin(self) -> None:
@@ -1123,6 +1186,8 @@ class CodeGraphApp(App[None]):
         self.query_one("#status", Label).update(
             Text(f"{_SPINNER[self._frame]} {self._activity}…  {elapsed}s", style="bold #2ec4b6")
         )
+        if elapsed > 0 and elapsed % 5 == 0:
+            self._note(f"{self._activity} — {elapsed}s")
 
     def _keep_token(self, token: str | None) -> None:
         """Save a pasted token once GitHub has accepted it."""
@@ -1134,7 +1199,18 @@ class CodeGraphApp(App[None]):
         except OSError as exc:
             self._from_worker(self.notify, f"Could not save the token: {exc}")
 
+    def _note(self, message: str) -> None:
+        """Append one activity line in the space under the inputs."""
+
+        text = message.strip()
+        if not text or text == self._log_last:
+            return
+        self._log_last = text
+        stamp = time.strftime("%H:%M:%S")
+        self.query_one("#log", RichLog).write(f"{stamp}  {text}")
+
     def _status(self, message: str) -> None:
+        self._note(message)
         self.query_one("#status", Label).update(Text(message, style="#f0d78c"))
 
     def _who(self) -> str:
