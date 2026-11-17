@@ -1,7 +1,9 @@
 """The interactive session is a full-screen catalog, editor, and results table."""
 
 import asyncio
+import json
 import subprocess
+import urllib.request
 from pathlib import Path
 
 from textual.widgets import DataTable, Tree
@@ -108,6 +110,10 @@ def test_opening_a_repository_fills_the_catalog_and_results(
             await _settle(pilot)
             status = str(pilot.app.query_one("#status").render())
             assert "graph.json" in status
+            log = pilot.app.query_one("#log")
+            activity = "".join(segment.text for line in log.lines for segment in line)
+            assert "Reading the files" in activity
+            assert "graph.json" in activity
             assert pilot.app.query_one("#table", DataTable).row_count >= 1
 
     asyncio.run(run())
@@ -131,5 +137,34 @@ def test_impact_asks_for_branches_or_a_pull_request() -> None:
             await pilot.click("#choose-branches")
             assert pilot.app.query_one("#branch-form").display is True
             assert pilot.app.query_one("#pull-form").display is False
+
+    asyncio.run(run())
+
+
+def test_visualize_opens_graph_json_in_the_browser(tmp_path: Path, monkeypatch) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    repo = _repository(tmp_path)
+    opened: list[str] = []
+    monkeypatch.setattr("changegraph.tui.webbrowser.open", lambda url: opened.append(url) or True)
+
+    async def run() -> None:
+        app = CodeGraphApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.press("enter")
+            await pilot.pause()
+            await pilot.click("#visualize")
+            status = str(pilot.app.query_one("#status").render())
+            assert "No graph.json" in status
+            assert opened == []
+            pilot.app.open_location(str(repo))
+            await _settle(pilot)
+            await pilot.click("#visualize")
+            await pilot.pause()
+            assert opened
+            page = urllib.request.urlopen(opened[-1] + "graph.json")
+            assert json.loads(page.read())["version"] == 1
+            assert "Drawing graph.json" in str(pilot.app.query_one("#status").render())
 
     asyncio.run(run())
