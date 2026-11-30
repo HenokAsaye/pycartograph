@@ -17,7 +17,6 @@ _PAGES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-    "/cytoscape.min.js": ("cytoscape.min.js", "text/javascript; charset=utf-8"),
     "/fonts/familjen-grotesk-400.woff2": ("fonts/familjen-grotesk-400.woff2", "font/woff2"),
     "/fonts/familjen-grotesk-600.woff2": ("fonts/familjen-grotesk-600.woff2", "font/woff2"),
 }
