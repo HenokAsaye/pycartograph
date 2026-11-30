@@ -425,3 +425,16 @@ def test_long_chains_do_not_drop_the_module() -> None:
         ("attribute", ".".join(names)),
         ("name", "tail"),
     ]
+
+
+def test_the_module_contains_a_last_line_with_non_ascii_text() -> None:
+    from changegraph.graph.builder import build_graph
+
+    text = "def f():\n    return 'à' == 'é'\n"
+    extract = parse_source("mod.py", text)
+    module, function = extract.definitions
+
+    assert module.span.end_col == len("    return 'à' == 'é'".encode())
+    end = (function.span.end_line, function.span.end_col)
+    assert (module.span.end_line, module.span.end_col) >= end
+    build_graph([extract])
