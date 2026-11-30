@@ -1,82 +1,170 @@
-/* Draw version 1 of the graph JSON.
-   CONTAINS becomes nesting. Selecting a symbol draws the CALLS, IMPORTS,
-   and INHERITS edges in its neighborhood. Search finds a name. The legend
-   checkboxes hide an edge kind or a state. The side panel shows the fields
-   already stored on that symbol or edge. */
+"use strict";
+/* Draw version 1 of the graph JSON as a living map.
+
+   CONTAINS edges become nesting. Packages (taken from file paths), modules,
+   classes, functions and methods are bubbles that open into their members.
+   CALLS, IMPORTS and INHERITS edges are lifted to the nearest visible bubble
+   and drawn as currents. Particles move from the dependent to the dependency.
+
+   "Simulate a change" walks those edges backwards, the way the Python impact
+   analysis does: resolved edges give direct and transitive reach, a candidate
+   edge makes the rest of that path uncertain. The reach plays as a wave. A
+   connection is structural. It does not mean the code is broken. */
+
 const KINDS = ["module", "class", "function", "method"];
 const LINK_KINDS = ["CALLS", "IMPORTS", "INHERITS"];
 const MARKS = ["changed", "direct", "transitive", "uncertain"];
-const note = document.querySelector("#note");
-const rail = document.querySelector("#rail");
-const stage = document.querySelector("#stage");
-const sheet = document.querySelector("#sheet");
-const sheetText = document.querySelector("#sheet-text");
-const sheetHint = document.querySelector("#sheet-hint");
-const requestEl = document.querySelector("#request");
-const FACE = '"Familjen Grotesk", sans-serif';
-const search = document.querySelector("#search");
-const matches = document.querySelector("#matches");
-const detailTitle = document.querySelector("#detail-title");
-const detailFields = document.querySelector("#detail-fields");
-const containsEl = document.querySelector("#contains");
-const impactEl = document.querySelector("#impact");
-const tooltip = document.querySelector("#tooltip");
-const menu = document.querySelector("#menu");
-const minimap = document.querySelector("#minimap");
-const focusKindEl = document.querySelector("#focus-kind");
-const clearFocus = document.querySelector("#clear-focus");
+const RANK = { changed: 0, direct: 1, transitive: 2, uncertain: 3 };
+const COLOR = {
+  package: "#9aa8ff",
+  module: "#b79cff",
+  core: "#b79cff",
+  class: "#4fd1c5",
+  function: "#8be38b",
+  method: "#f3c76b",
+  CALLS: "#6cb8ff",
+  IMPORTS: "#f0a65a",
+  INHERITS: "#f28db8",
+  changed: "#ff5d5d",
+  direct: "#ff9b42",
+  transitive: "#ffd166",
+  uncertain: "#b58cff",
+  ink: "#e9eef6",
+  mist: "#8c9bb4",
+  sheet: "#0e1726",
+};
+const FACE = '"Familjen Grotesk", system-ui, sans-serif';
+const BASE_R = { package: 24, module: 16, core: 9, class: 12, function: 8.5, method: 7.5 };
+const SPEED = { CALLS: 72, IMPORTS: 50, INHERITS: 38 };
+const CURVE = { CALLS: 0.13, IMPORTS: -0.13, INHERITS: 0.24 };
+const VERB = { CALLS: "calls", IMPORTS: "imports", INHERITS: "inherits from" };
+const REL = [
+  { label: "Callers", kind: "CALLS", dir: "in" },
+  { label: "Callees", kind: "CALLS", dir: "out" },
+  { label: "Imported by", kind: "IMPORTS", dir: "in" },
+  { label: "Imports", kind: "IMPORTS", dir: "out" },
+  { label: "Subclasses", kind: "INHERITS", dir: "in" },
+  { label: "Bases", kind: "INHERITS", dir: "out" },
+];
+const WAVE_STEP = 0.75;
+const OPEN_CAP = 160;
+
+const $ = (selector) => document.querySelector(selector);
+const canvas = $("#stage");
+const ctx = canvas.getContext("2d");
+const note = $("#note");
+const sheet = $("#sheet");
+const search = $("#search");
+const matches = $("#matches");
+const inspector = $("#inspector");
+const tooltip = $("#tooltip");
+const menu = $("#menu");
+const wave = $("#wave");
+const live = $("#live");
+const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+const now = () => performance.now() / 1000;
+
+let W = 0;
+let H = 0;
+let DPR = 1;
+let vignette = null;
 let generation = 0;
-let cy = null;
-let links = [];
+let fileLabel = "";
+
 let symbols = new Map();
-let parents = new Map();
+let links = [];
 let outIndex = new Map();
 let inIndex = new Map();
-let fileLabel = "";
-let chosenId = "";
-let pickedLink = "";
-let searchHits = [];
-let searchIndex = -1;
-let direction = "out";
+let tree = null;
+let subtreeCache = new Map();
+
+let expanded = new Set();
+let rep = new Map();
+let groupOf = new Map();
+let groupParent = new Map();
+let groups = [];
+let bodies = new Map();
+let halos = new Map();
+let edges = [];
+let edgesByBody = new Map();
+let linkEdge = new Map();
+let leaving = [];
+let effects = [];
+let haloTabs = [];
+let heat = 0;
+
+let selected = "";
+let hovered = "";
+let hoveredEdge = null;
+let pickedEdge = null;
+let focusBodies = null;
+let focusEdges = null;
+let stubs = [];
+let direction = "both";
 let depth = 1;
-let focusKind = "";
-let impactOn = false;
-let layoutName = "cose";
-let level = "repository";
-let scopeId = "";
-let trail = [];
-let past = [];
-let future = [];
-let restoring = false;
-let overviewReady = false;
-let childIndex = new Map();
-let minimapBB = null;
-let mapFrame = 0;
-let searchTimer = 0;
+let motionOn = !reduceMotion.matches;
+let filters = { kinds: new Set(LINK_KINDS), states: new Set(["resolved", "candidate", "unresolved"]) };
 
-window.addEventListener("resize", () => {
-  if (cy === null) {
-    return;
-  }
-  cy.resize();
-  if (chosenId === "") {
-    cy.fit(undefined, 48);
-  } else {
-    const node = cy.getElementById(chosenId);
-    if (node.nonempty()) {
-      showLinks(node, true);
-      return;
-    }
-  }
-  scheduleMap();
-});
+let impact = null;
+let bodyHits = new Map();
+let impactEdges = new Map();
+let trails = [];
 
-document.querySelector("#file").addEventListener("change", (event) => {
+const cam = { x: 0, y: 0, k: 1, tx: 0, ty: 0, tk: 1, follow: "", followUntil: 0, fit: null };
+const widths = new Map();
+const rgbCache = new Map();
+
+/* ---------- Loading ---------- */
+
+window.addEventListener("resize", resize);
+resize();
+requestAnimationFrame(frame);
+if (window.matchMedia("(min-width: 1200px)").matches) {
+  document.body.classList.remove("lens-closed");
+  $("#toggle-lens").setAttribute("aria-pressed", "true");
+}
+if (document.fonts) {
+  document.fonts.ready.then(() => widths.clear());
+}
+
+$("#file").addEventListener("change", (event) => {
   const file = event.target.files && event.target.files[0];
   event.target.value = "";
-  if (!file) {
-    return;
+  if (file) {
+    readFile(file);
   }
+});
+$("#open-graph").addEventListener("click", () => $("#file").click());
+window.addEventListener("dragover", (event) => {
+  event.preventDefault();
+  document.body.classList.add("drop");
+});
+window.addEventListener("dragleave", () => document.body.classList.remove("drop"));
+window.addEventListener("drop", (event) => {
+  event.preventDefault();
+  document.body.classList.remove("drop");
+  const file = event.dataTransfer && event.dataTransfer.files[0];
+  if (file) {
+    readFile(file);
+  }
+});
+
+fetch("/graph.json")
+  .then(async (response) => {
+    if (generation !== 0 || !response.ok) {
+      return;
+    }
+    try {
+      load(await response.json(), "graph.json", 0);
+    } catch {
+      if (generation === 0) {
+        showMessage("This file is not graph JSON.", true);
+      }
+    }
+  })
+  .catch(() => {});
+
+function readFile(file) {
   generation += 1;
   const ticket = generation;
   const reader = new FileReader();
@@ -85,21 +173,2610 @@ document.querySelector("#file").addEventListener("change", (event) => {
       return;
     }
     try {
-      draw(JSON.parse(String(reader.result)), file.name, ticket);
+      load(JSON.parse(String(reader.result)), file.name, ticket);
     } catch {
       showMessage("This file is not graph JSON.", true);
     }
   };
   reader.readAsText(file);
+}
+
+function load(payload, fileName, ticket) {
+  if (ticket !== generation) {
+    return;
+  }
+  const graph = readGraph(payload);
+  if (typeof graph === "string") {
+    showMessage(graph, true);
+    return;
+  }
+  if (graph.nodes.length === 0) {
+    showMessage("This graph has no symbols to draw.", true);
+    return;
+  }
+  const parents = parentsOf(graph.nodes, graph.edges);
+  symbols = new Map(graph.nodes.map((node) => [node.id, node]));
+  links = dependencyLinks(graph.nodes, graph.edges);
+  indexLinks();
+  tree = buildTree(graph.nodes, parents);
+  subtreeCache = new Map();
+  fileLabel = fileName;
+  resetView();
+  recompute();
+  for (let guard = 0; guard < 8 && bodies.size < 7; guard += 1) {
+    const next = [...bodies.values()]
+      .filter((body) => body.kind !== "core" && canExpand(body.treeId))
+      .sort((a, b) => tree.get(b.treeId).size - tree.get(a.treeId).size)[0];
+    if (!next) {
+      break;
+    }
+    expanded.add(next.treeId);
+    recompute();
+  }
+  for (const body of bodies.values()) {
+    const angle = Math.random() * Math.PI * 2;
+    body.x = Math.cos(angle) * 20 * Math.random();
+    body.y = Math.sin(angle) * 20 * Math.random();
+    body.vx = Math.cos(angle) * 6;
+    body.vy = Math.sin(angle) * 6;
+    body.born = now() + Math.random() * 0.25;
+  }
+  heat = 1;
+  cam.x = cam.tx = 0;
+  cam.y = cam.ty = 0;
+  cam.k = cam.tk = 1;
+  cam.fit = { until: now() + 2.4, ids: null, zoomIn: true };
+
+  const files = [...symbols.values()].filter((node) => node.kind === "module").length;
+  $("#counts").innerHTML = "";
+  const big = document.createElement("strong");
+  big.textContent = graph.nodes.length.toLocaleString();
+  $("#counts").append(big, `symbols in ${files.toLocaleString()} ${files === 1 ? "file" : "files"}, ${links.length.toLocaleString()} relationships`);
+  note.textContent = fileName;
+  note.classList.remove("failed");
+  sheet.hidden = true;
+  $("#dock").hidden = false;
+  search.disabled = false;
+  search.value = "";
+  matches.hidden = true;
+  showRequest(graph.request);
+  hideInspector();
+  wave.hidden = true;
+  announce(`${fileName} open. ${graph.nodes.length} symbols.`);
+  if (graph.nodes.some((node) => node.mark)) {
+    window.setTimeout(() => {
+      if (tree && ticket === generation) {
+        playRecorded();
+      }
+    }, 1600);
+  }
+}
+
+function resetView() {
+  expanded = new Set();
+  bodies = new Map();
+  halos = new Map();
+  leaving = [];
+  effects = [];
+  selected = "";
+  hovered = "";
+  hoveredEdge = null;
+  pickedEdge = null;
+  focusBodies = null;
+  focusEdges = null;
+  stubs = [];
+  impact = null;
+  bodyHits = new Map();
+  impactEdges = new Map();
+  trails = [];
+}
+
+function showMessage(text, failed) {
+  tree = null;
+  symbols = new Map();
+  links = [];
+  resetView();
+  edges = [];
+  note.textContent = text;
+  note.classList.toggle("failed", failed);
+  sheet.hidden = false;
+  sheet.classList.toggle("failed", failed);
+  $("#sheet-text").textContent = text;
+  $("#sheet-hint").hidden = failed;
+  $("#dock").hidden = true;
+  search.disabled = true;
+  matches.hidden = true;
+  hideInspector();
+  wave.hidden = true;
+  showRequest(null);
+}
+
+/* ---------- Hierarchy ---------- */
+
+function buildTree(nodes, parents) {
+  const items = new Map();
+  items.set("", { id: "", kind: "root", name: "Repository", path: "", parent: null, children: [], size: 0 });
+  const ensure = (dir) => {
+    if (!dir) {
+      return "";
+    }
+    const id = `pkg:${dir}`;
+    if (!items.has(id)) {
+      const cut = dir.lastIndexOf("/");
+      const parent = ensure(cut > 0 ? dir.slice(0, cut) : "");
+      items.set(id, { id, kind: "package", name: dir.slice(cut + 1), path: dir, parent, children: [], size: 0 });
+    }
+    return id;
+  };
+  for (const node of nodes) {
+    items.set(node.id, { id: node.id, kind: node.kind, name: displayName(node), path: node.path, parent: "", children: [], size: 0, symbol: node });
+  }
+  for (const node of nodes) {
+    const item = items.get(node.id);
+    if (parents.has(node.id)) {
+      item.parent = parents.get(node.id);
+    } else if (node.path.includes("/")) {
+      item.parent = ensure(node.path.slice(0, node.path.lastIndexOf("/")));
+    }
+  }
+  for (const item of items.values()) {
+    if (item.id !== "") {
+      items.get(item.parent).children.push(item.id);
+    }
+  }
+  const merge = (id) => {
+    const item = items.get(id);
+    while (item.kind === "package" && item.children.length === 1 && items.get(item.children[0]).kind === "package") {
+      const only = items.get(item.children[0]);
+      item.name = `${item.name}/${only.name}`;
+      item.path = only.path;
+      item.children = only.children;
+      for (const child of item.children) {
+        items.get(child).parent = id;
+      }
+      items.delete(only.id);
+    }
+    for (const child of item.children) {
+      merge(child);
+    }
+  };
+  merge("");
+  const order = { package: 0, module: 1, class: 2, function: 3, method: 4 };
+  const size = (id) => {
+    const item = items.get(id);
+    let total = item.symbol ? 1 : 0;
+    for (const child of item.children) {
+      total += size(child);
+    }
+    item.children.sort((a, b) => {
+      const left = items.get(a);
+      const right = items.get(b);
+      return (
+        order[left.kind] - order[right.kind] ||
+        ((left.symbol && left.symbol.start_line) ?? 0) - ((right.symbol && right.symbol.start_line) ?? 0) ||
+        left.name.localeCompare(right.name)
+      );
+    });
+    item.size = total;
+    return total;
+  };
+  size("");
+  return items;
+}
+
+function canExpand(id) {
+  const item = tree && tree.get(id);
+  return Boolean(item && item.children.length > 0);
+}
+
+function isWithin(id, ancestor) {
+  let cursor = id;
+  while (cursor !== null && cursor !== undefined) {
+    if (cursor === ancestor) {
+      return true;
+    }
+    if (cursor === "") {
+      return false;
+    }
+    const item = tree.get(cursor);
+    cursor = item ? item.parent : null;
+  }
+  return false;
+}
+
+function ancestorsOf(id) {
+  const out = [];
+  let item = tree.get(id);
+  while (item && item.parent) {
+    out.unshift(item.parent);
+    item = tree.get(item.parent);
+  }
+  return out;
+}
+
+function subtree(id) {
+  if (subtreeCache.has(id)) {
+    return subtreeCache.get(id);
+  }
+  const out = new Set();
+  const walk = (current) => {
+    const item = tree.get(current);
+    if (item.symbol) {
+      out.add(current);
+    }
+    for (const child of item.children) {
+      walk(child);
+    }
+  };
+  walk(id);
+  subtreeCache.set(id, out);
+  return out;
+}
+
+function radiusOf(id) {
+  const item = tree.get(id);
+  const base = BASE_R[item.kind] ?? 9;
+  if (item.children.length === 0) {
+    return base;
+  }
+  return Math.min(base + Math.sqrt(item.size) * (item.kind === "package" ? 2.6 : 1.9), 78);
+}
+
+function nameOf(id) {
+  const item = tree && tree.get(id);
+  return item ? item.name : id;
+}
+
+/* ---------- Visible state ---------- */
+
+function recompute() {
+  const visible = [];
+  rep = new Map();
+  groupOf = new Map();
+  groupParent = new Map();
+  groups = [];
+  const assign = (id, body) => {
+    rep.set(id, body);
+    for (const child of tree.get(id).children) {
+      assign(child, body);
+    }
+  };
+  const walk = (id, level) => {
+    for (const child of tree.get(id).children) {
+      const item = tree.get(child);
+      if (expanded.has(child) && item.children.length > 0) {
+        groups.push({ id: child, depth: level });
+        groupParent.set(child, id);
+        if (item.symbol && ((outIndex.get(child) ?? []).length || (inIndex.get(child) ?? []).length)) {
+          const core = `core:${child}`;
+          visible.push(core);
+          rep.set(child, core);
+          groupOf.set(core, child);
+        }
+        walk(child, level + 1);
+      } else {
+        visible.push(child);
+        groupOf.set(child, id);
+        assign(child, child);
+      }
+    }
+  };
+  walk("", 0);
+
+  const created = [];
+  for (const id of visible) {
+    if (!bodies.has(id)) {
+      created.push(makeBody(id));
+    }
+  }
+  for (const group of groups) {
+    if (!halos.has(group.id)) {
+      let old = bodies.get(group.id);
+      for (let cursor = group.id; !old && cursor; cursor = tree.get(cursor)?.parent) {
+        old = bodies.get(cursor) || halos.get(cursor);
+      }
+      halos.set(group.id, { x: old ? old.x : 0, y: old ? old.y : 0, r: old ? old.r : 10 });
+    }
+  }
+  const open = new Set(groups.map((group) => group.id));
+  for (const id of [...halos.keys()]) {
+    if (!open.has(id)) {
+      halos.delete(id);
+    }
+  }
+  const keep = new Set(visible);
+  for (const [id, body] of bodies) {
+    if (!keep.has(id)) {
+      if (!body.absorbing) {
+        leaving.push({ x: body.x, y: body.y, r: body.r, kind: body.kind, t0: now(), mode: "burst" });
+      }
+      bodies.delete(id);
+    }
+  }
+  for (const body of created) {
+    bodies.set(body.id, body);
+  }
+  rebuildEdges();
+  if (impact) {
+    mapImpact();
+  }
+  refreshFocus();
+  heat = Math.max(heat, 0.7);
+}
+
+function bodyFor(id) {
+  const key = rep.get(id);
+  return key ? bodies.get(key) : null;
+}
+
+function makeBody(id) {
+  const core = id.startsWith("core:");
+  const treeId = core ? id.slice(5) : id;
+  const item = tree.get(treeId);
+  let origin = null;
+  let spread = 60;
+  let burst = 1;
+  for (let cursor = treeId; cursor !== null && cursor !== undefined && cursor !== ""; cursor = tree.get(cursor)?.parent) {
+    if (bodies.has(cursor)) {
+      origin = bodies.get(cursor);
+      spread = origin.r * 0.5;
+      burst = 5;
+      break;
+    }
+    if (halos.has(cursor) && cursor !== treeId) {
+      origin = halos.get(cursor);
+      spread = origin.r * 0.4;
+      burst = 3;
+      break;
+    }
+  }
+  if (!origin && halos.has(treeId)) {
+    origin = halos.get(treeId);
+    spread = 0;
+    burst = 0;
+  }
+  const angle = Math.random() * Math.PI * 2;
+  const reach = Math.random() * spread;
+  const kind = core ? "core" : item.kind;
+  const preview = [];
+  if (!core) {
+    for (const child of item.children.slice(0, 7)) {
+      preview.push(tree.get(child).kind);
+    }
+  }
+  return {
+    id,
+    treeId,
+    kind,
+    r: core ? BASE_R.core : radiusOf(treeId),
+    x: (origin ? origin.x : 0) + Math.cos(angle) * reach,
+    y: (origin ? origin.y : 0) + Math.sin(angle) * reach,
+    vx: Math.cos(angle) * burst * (0.6 + Math.random()),
+    vy: Math.sin(angle) * burst * (0.6 + Math.random()),
+    born: now(),
+    fixed: false,
+    pinned: false,
+    glow: 1,
+    preview,
+    seed: Math.random(),
+  };
+}
+
+function rebuildEdges() {
+  const map = new Map();
+  linkEdge = new Map();
+  for (const link of links) {
+    if (!link.target || !accepts(link)) {
+      continue;
+    }
+    const a = rep.get(link.source);
+    const b = rep.get(link.target);
+    if (!a || !b || a === b) {
+      continue;
+    }
+    const key = `${a}>${b}>${link.kind}`;
+    let edge = map.get(key);
+    if (!edge) {
+      edge = { key, a, b, kind: link.kind, count: 0, resolved: 0, links: [], seed: Math.random(), glow: 0, g: null };
+      map.set(key, edge);
+    }
+    edge.count += 1;
+    if (link.state === "resolved") {
+      edge.resolved += 1;
+    }
+    edge.links.push(link);
+    linkEdge.set(link.id, key);
+  }
+  for (const old of edges) {
+    const edge = map.get(old.key);
+    if (edge) {
+      edge.glow = old.glow;
+      edge.seed = old.seed;
+    }
+  }
+  edges = [...map.values()];
+  edgesByBody = new Map();
+  for (const edge of edges) {
+    for (const end of [edge.a, edge.b]) {
+      const list = edgesByBody.get(end) ?? [];
+      list.push(edge);
+      edgesByBody.set(end, list);
+    }
+  }
+  if (pickedEdge) {
+    pickedEdge = map.get(pickedEdge.key) ?? null;
+  }
+}
+
+function accepts(link) {
+  return filters.kinds.has(link.kind) && filters.states.has(link.state);
+}
+
+/* ---------- Opening and closing ---------- */
+
+function expand(id, quiet) {
+  if (!canExpand(id) || expanded.has(id)) {
+    return;
+  }
+  const body = bodies.get(id);
+  expanded.add(id);
+  recompute();
+  if (body) {
+    ripple(body.x, body.y, COLOR[body.kind], body.r, body.r * 3.2, 0.7);
+  }
+  if (!quiet) {
+    cam.fit = { until: now() + 1.1, ids: new Set([...bodies.values()].filter((item) => isWithin(item.treeId, id)).map((item) => item.id)), zoomIn: false };
+    announce(`${nameOf(id)} open. ${tree.get(id).children.length} members.`);
+  }
+}
+
+function collapse(id) {
+  if (!expanded.has(id)) {
+    return;
+  }
+  const halo = halos.get(id);
+  const center = halo ? { x: halo.x, y: halo.y } : { x: 0, y: 0 };
+  for (const body of bodies.values()) {
+    if (isWithin(body.treeId, id)) {
+      body.absorbing = true;
+      leaving.push({ x: body.x, y: body.y, r: body.r, kind: body.kind, t0: now(), mode: "absorb", tx: center.x, ty: center.y });
+    }
+  }
+  for (const open of [...expanded]) {
+    if (isWithin(open, id)) {
+      expanded.delete(open);
+    }
+  }
+  recompute();
+  const body = bodies.get(id);
+  if (body) {
+    body.x = center.x;
+    body.y = center.y;
+    body.vx = 0;
+    body.vy = 0;
+    body.born = now() + 0.12;
+  }
+  if (halo) {
+    ripple(center.x, center.y, COLOR[tree.get(id).kind], halo.r, body ? body.r : 4, 0.5);
+  }
+  announce(`${nameOf(id)} closed.`);
+}
+
+function expandLevel() {
+  if (!tree) {
+    return;
+  }
+  const open = [...bodies.values()].filter((body) => body.kind !== "core" && canExpand(body.treeId));
+  if (open.length === 0) {
+    return;
+  }
+  for (const body of open) {
+    expanded.add(body.treeId);
+    ripple(body.x, body.y, COLOR[body.kind], body.r, body.r * 2.6, 0.7);
+  }
+  recompute();
+  cam.fit = { until: now() + 1.6, ids: null, zoomIn: false };
+}
+
+function collapseAll() {
+  if (!tree) {
+    return;
+  }
+  const top = groups.filter((group) => group.depth === 0).map((group) => group.id);
+  for (const id of top) {
+    collapse(id);
+  }
+  cam.fit = { until: now() + 1.4, ids: null, zoomIn: true };
+}
+
+function reveal(id) {
+  if (!tree || !tree.has(id)) {
+    return;
+  }
+  const closed = ancestorsOf(id).filter((ancestor) => ancestor !== "" && !expanded.has(ancestor));
+  if (closed.length === 0) {
+    return;
+  }
+  const from = bodyFor(id);
+  for (const ancestor of closed) {
+    expanded.add(ancestor);
+  }
+  recompute();
+  if (from) {
+    ripple(from.x, from.y, COLOR[from.kind], from.r, from.r * 3, 0.7);
+  }
+}
+
+function revealMany(ids) {
+  let changed = false;
+  for (const id of ids) {
+    for (const ancestor of ancestorsOf(id)) {
+      if (ancestor !== "" && !expanded.has(ancestor)) {
+        expanded.add(ancestor);
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    recompute();
+  }
+  return changed;
+}
+
+/* ---------- Selection and focus ---------- */
+
+function focusOn(id) {
+  if (!tree || !tree.has(id)) {
+    return;
+  }
+  reveal(id);
+  select(id);
+  const body = bodyFor(id);
+  if (body) {
+    cam.follow = body.id;
+    cam.followUntil = now() + 1.4;
+    cam.fit = null;
+    cam.tk = Math.min(2.4, Math.max(cam.tk, 18 / body.r));
+  } else if (halos.has(id)) {
+    const ids = new Set([...bodies.values()].filter((item) => isWithin(item.treeId, id)).map((item) => item.id));
+    cam.fit = { until: now() + 1, ids, zoomIn: true };
+  }
+}
+
+function select(id) {
+  selected = id;
+  pickedEdge = null;
+  refreshFocus();
+  showDetail(id);
+  announce(`${nameOf(id)} selected.`);
+}
+
+function clearSelection() {
+  selected = "";
+  pickedEdge = null;
+  refreshFocus();
+  if (impact) {
+    showImpactOnly();
+  } else {
+    hideInspector();
+  }
+}
+
+function anchorBody() {
+  if (hovered) {
+    return hovered;
+  }
+  if (!selected || halos.has(selected)) {
+    return "";
+  }
+  const body = bodyFor(selected);
+  return body ? body.id : "";
+}
+
+function refreshFocus() {
+  focusBodies = null;
+  focusEdges = null;
+  stubs = [];
+  if (pickedEdge && !hovered) {
+    focusBodies = new Set([pickedEdge.a, pickedEdge.b]);
+    focusEdges = new Set([pickedEdge.key]);
+    return;
+  }
+  const anchor = anchorBody();
+  if (!anchor) {
+    if (selected && halos.has(selected)) {
+      focusBodies = new Set([...bodies.values()].filter((body) => isWithin(body.treeId, selected)).map((body) => body.id));
+      focusEdges = new Set(edges.filter((edge) => focusBodies.has(edge.a) || focusBodies.has(edge.b)).map((edge) => edge.key));
+      for (const edge of edges) {
+        if (focusEdges.has(edge.key)) {
+          focusBodies.add(edge.a);
+          focusBodies.add(edge.b);
+        }
+      }
+    }
+    return;
+  }
+  const hovering = anchor === hovered;
+  const way = hovering ? "both" : direction;
+  const steps = hovering ? 1 : depth;
+  focusBodies = new Set([anchor]);
+  focusEdges = new Set();
+  let frontier = [anchor];
+  for (let step = 0; step < steps; step += 1) {
+    const next = [];
+    for (const id of frontier) {
+      for (const edge of edgesByBody.get(id) ?? []) {
+        let other = "";
+        if ((way === "out" || way === "both") && edge.a === id) {
+          other = edge.b;
+        } else if ((way === "in" || way === "both") && edge.b === id) {
+          other = edge.a;
+        }
+        if (!other) {
+          continue;
+        }
+        focusEdges.add(edge.key);
+        if (!focusBodies.has(other)) {
+          focusBodies.add(other);
+          next.push(other);
+        }
+      }
+    }
+    frontier = next;
+  }
+  if (!hovering && filters.states.has("unresolved")) {
+    const body = bodies.get(anchor);
+    const own = body.kind === "core" ? [body.treeId] : [...subtree(body.treeId)];
+    const seen = new Set();
+    for (const id of own) {
+      for (const link of outIndex.get(id) ?? []) {
+        if (link.target || !filters.kinds.has(link.kind) || !link.detail || seen.has(link.detail)) {
+          continue;
+        }
+        seen.add(link.detail);
+        stubs.push({ text: link.detail, kind: link.kind });
+        if (stubs.length >= 9) {
+          break;
+        }
+      }
+      if (stubs.length >= 9) {
+        break;
+      }
+    }
+  }
+}
+
+/* ---------- Impact ---------- */
+
+function changeSet(id) {
+  const item = tree.get(id);
+  if (!item) {
+    return new Set();
+  }
+  return new Set(subtree(id));
+}
+
+function computeImpact(changed) {
+  const hits = new Map();
+  for (const id of changed) {
+    hits.set(id, { cls: "changed", hop: 0, from: null, link: null });
+  }
+  let queue = [...changed];
+  while (queue.length) {
+    const current = queue.shift();
+    const here = hits.get(current);
+    for (const link of inIndex.get(current) ?? []) {
+      if (!filters.kinds.has(link.kind) || link.state !== "resolved" || hits.has(link.source)) {
+        continue;
+      }
+      hits.set(link.source, { cls: here.hop === 0 ? "direct" : "transitive", hop: here.hop + 1, from: current, link });
+      queue.push(link.source);
+    }
+  }
+  queue = [...hits.keys()];
+  while (queue.length) {
+    const current = queue.shift();
+    const here = hits.get(current);
+    for (const link of inIndex.get(current) ?? []) {
+      if (!filters.kinds.has(link.kind) || hits.has(link.source)) {
+        continue;
+      }
+      if (link.state === "resolved" && here.cls !== "uncertain") {
+        continue;
+      }
+      hits.set(link.source, { cls: "uncertain", hop: here.hop + 1, from: current, link });
+      queue.push(link.source);
+    }
+  }
+  return hits;
+}
+
+function simulate(id) {
+  if (!tree || !id || !tree.has(id)) {
+    return;
+  }
+  const changed = changeSet(id);
+  if (changed.size === 0) {
+    return;
+  }
+  const hits = computeImpact(changed);
+  startImpact({ origin: id, changed, hits, recorded: false });
+}
+
+function playRecorded() {
+  const changed = new Set([...symbols.values()].filter((node) => node.mark === "changed").map((node) => node.id));
+  const walked = computeImpact(changed);
+  const hits = new Map();
+  for (const node of symbols.values()) {
+    if (!node.mark) {
+      continue;
+    }
+    const path = walked.get(node.id);
+    hits.set(node.id, {
+      cls: node.mark,
+      hop: path ? path.hop : RANK[node.mark],
+      from: path ? path.from : null,
+      link: path ? path.link : null,
+    });
+  }
+  startImpact({ origin: "", changed, hits, recorded: true });
+}
+
+function startImpact(run) {
+  impact = { ...run, start: now() + 0.3, lit: new Set() };
+  impact.maxHop = Math.max(0, ...[...run.hits.values()].map((hit) => hit.hop));
+  mapImpact();
+  const origins = [...bodyHits.entries()].filter(([, hit]) => hit.hop === 0).map(([id]) => bodies.get(id)).filter(Boolean);
+  for (const body of origins) {
+    for (let ring = 0; ring < 3; ring += 1) {
+      effects.push({ x: body.x, y: body.y, color: COLOR.changed, from: body.r, to: body.r * 5, t0: now() + ring * 0.2, dur: 1.1, width: 2.5 });
+    }
+  }
+  const involved = new Set(bodyHits.keys());
+  if (involved.size > 1) {
+    cam.fit = { until: now() + 1.2, ids: involved, zoomIn: false };
+  }
+  paintWave();
+  if (selected) {
+    showDetail(selected);
+  } else {
+    showImpactOnly();
+  }
+  const counts = tally();
+  announce(`Change reaches ${counts.direct + counts.transitive + counts.uncertain} symbols.`);
+}
+
+function mapImpact() {
+  bodyHits = new Map();
+  impactEdges = new Map();
+  const pairs = new Map();
+  for (const [id, hit] of impact.hits) {
+    const key = rep.get(id);
+    if (!key || !bodies.has(key)) {
+      continue;
+    }
+    const current = bodyHits.get(key);
+    if (!current) {
+      bodyHits.set(key, { cls: hit.cls, hop: hit.hop, n: 1 });
+    } else {
+      current.n += 1;
+      if (hit.hop < current.hop) {
+        current.hop = hit.hop;
+      }
+      if (RANK[hit.cls] < RANK[current.cls]) {
+        current.cls = hit.cls;
+      }
+    }
+    if (hit.link) {
+      const edgeKey = linkEdge.get(hit.link.id);
+      if (edgeKey) {
+        const old = impactEdges.get(edgeKey);
+        if (!old || hit.hop < old.hop) {
+          impactEdges.set(edgeKey, { hop: hit.hop, cls: hit.cls });
+        }
+      }
+    }
+    if (hit.from) {
+      const from = rep.get(hit.from);
+      if (from && from !== key) {
+        const pair = `${from}>${key}`;
+        const old = pairs.get(pair);
+        if (!old || hit.hop < old.hop) {
+          pairs.set(pair, { from, to: key, hop: hit.hop, cls: hit.cls });
+        }
+      }
+    }
+  }
+  trails = [...pairs.values()];
+}
+
+function waveHop() {
+  if (!impact) {
+    return -1;
+  }
+  if (!motionOn) {
+    return Infinity;
+  }
+  return (now() - impact.start) / WAVE_STEP;
+}
+
+function updateImpact() {
+  if (!impact) {
+    return;
+  }
+  const hop = waveHop();
+  for (const [id, hit] of bodyHits) {
+    if (hop >= hit.hop && !impact.lit.has(id)) {
+      impact.lit.add(id);
+      const body = bodies.get(id);
+      if (body && motionOn) {
+        effects.push({ x: body.x, y: body.y, color: COLOR[hit.cls], from: body.r, to: body.r * 2.6 + 10, t0: now(), dur: 0.8, width: 2 });
+      }
+    }
+  }
+}
+
+function clearImpact() {
+  impact = null;
+  bodyHits = new Map();
+  impactEdges = new Map();
+  trails = [];
+  wave.hidden = true;
+  if (selected) {
+    showDetail(selected);
+  } else {
+    hideInspector();
+  }
+}
+
+function tally() {
+  const counts = { changed: 0, direct: 0, transitive: 0, uncertain: 0 };
+  if (impact) {
+    for (const hit of impact.hits.values()) {
+      counts[hit.cls] += 1;
+    }
+  }
+  return counts;
+}
+
+function paintWave() {
+  if (!impact) {
+    wave.hidden = true;
+    return;
+  }
+  const counts = tally();
+  const reached = counts.direct + counts.transitive + counts.uncertain;
+  const text = $("#wave-text");
+  text.replaceChildren();
+  const subject = impact.recorded ? "The recorded change" : `Changing ${nameOf(impact.origin)}`;
+  const strong = document.createElement("b");
+  strong.textContent = subject;
+  text.append(strong, reached === 0 ? " reaches nothing recorded" : ` reaches ${reached} ${reached === 1 ? "symbol" : "symbols"}`);
+  for (const cls of ["direct", "transitive", "uncertain"]) {
+    if (counts[cls] === 0) {
+      continue;
+    }
+    const pill = document.createElement("span");
+    pill.className = "pill";
+    pill.style.setProperty("--c", COLOR[cls]);
+    const dot = document.createElement("i");
+    pill.append(dot, `${counts[cls]} ${cls}`);
+    text.append(pill);
+  }
+  $("#wave-open").hidden = reached === 0;
+  wave.hidden = false;
+}
+
+function openAffected() {
+  if (!impact) {
+    return;
+  }
+  const order = [...impact.hits.entries()].sort((a, b) => a[1].hop - b[1].hop).map(([id]) => id);
+  revealMany(order.slice(0, OPEN_CAP));
+  impact.start = now() + 0.4;
+  impact.lit = new Set();
+  cam.fit = { until: now() + 3, ids: null, zoomIn: true, hits: true };
+  if (order.length > OPEN_CAP) {
+    announce(`Opened the nearest ${OPEN_CAP} of ${order.length} affected symbols.`);
+  }
+}
+
+function whySentence(id) {
+  if (!impact) {
+    return null;
+  }
+  const parts = [];
+  let cursor = id;
+  const seen = new Set();
+  while (cursor && !seen.has(cursor)) {
+    seen.add(cursor);
+    const hit = impact.hits.get(cursor);
+    if (!hit) {
+      break;
+    }
+    parts.push({ name: nameOf(cursor), hit });
+    cursor = hit.from;
+  }
+  return parts;
+}
+
+/* ---------- Physics ---------- */
+
+function tick() {
+  if (heat < 0.004 || bodies.size === 0) {
+    return;
+  }
+  const list = [...bodies.values()];
+  const count = list.length;
+  const centers = new Map();
+  const members = new Map();
+  const chainOf = new Map();
+  for (const body of list) {
+    const chain = [];
+    let group = groupOf.get(body.id);
+    while (group !== undefined) {
+      chain.push(group);
+      let center = centers.get(group);
+      if (!center) {
+        center = { x: 0, y: 0, n: 0 };
+        centers.set(group, center);
+        members.set(group, []);
+      }
+      center.x += body.x;
+      center.y += body.y;
+      center.n += 1;
+      members.get(group).push(body);
+      if (group === "") {
+        break;
+      }
+      group = groupParent.get(group);
+    }
+    chainOf.set(body.id, chain);
+  }
+  for (const center of centers.values()) {
+    center.x /= center.n;
+    center.y /= center.n;
+  }
+  const h = heat;
+  for (let i = 0; i < count; i += 1) {
+    const p = list[i];
+    const pg = groupOf.get(p.id);
+    for (let j = i + 1; j < count; j += 1) {
+      const q = list[j];
+      let dx = q.x - p.x;
+      let dy = q.y - p.y;
+      let d2 = dx * dx + dy * dy;
+      if (d2 < 0.01) {
+        dx = Math.random() - 0.5;
+        dy = Math.random() - 0.5;
+        d2 = dx * dx + dy * dy;
+      }
+      const same = pg === groupOf.get(q.id);
+      if (d2 > (same ? 360000 : 6400)) {
+        continue;
+      }
+      const d = Math.sqrt(d2);
+      let push = same ? (((p.r + 10) * (q.r + 10) * 1.1) / d2) * h : 0;
+      const gap = p.r + q.r + (same ? 10 : 18) - d;
+      if (gap > 0) {
+        push += gap * 0.35;
+      }
+      const ux = dx / d;
+      const uy = dy / d;
+      const pw = q.r / (p.r + q.r);
+      const qw = 1 - pw;
+      p.vx -= ux * push * pw;
+      p.vy -= uy * push * pw;
+      q.vx += ux * push * qw;
+      q.vy += uy * push * qw;
+    }
+  }
+  for (const edge of edges) {
+    const p = bodies.get(edge.a);
+    const q = bodies.get(edge.b);
+    if (!p || !q) {
+      continue;
+    }
+    const dx = q.x - p.x;
+    const dy = q.y - p.y;
+    const d = Math.hypot(dx, dy) || 1;
+    const same = groupOf.get(p.id) === groupOf.get(q.id);
+    const strength = (same ? 0.018 : 0.0025) * Math.min(3, 1 + Math.log2(edge.count)) * h;
+    const pull = (d - (p.r + q.r + 70)) * strength;
+    p.vx += (dx / d) * pull;
+    p.vy += (dy / d) * pull;
+    q.vx -= (dx / d) * pull;
+    q.vy -= (dy / d) * pull;
+  }
+  for (const body of list) {
+    const chain = chainOf.get(body.id);
+    chain.forEach((group, level) => {
+      const center = centers.get(group);
+      const strength = group === "" ? 0.008 : 0.07 / (level + 1);
+      body.vx += (center.x - body.x) * strength * h;
+      body.vy += (center.y - body.y) * strength * h;
+    });
+  }
+  separateHalos(members);
+  for (const body of list) {
+    if (body.fixed || body.pinned) {
+      body.vx = 0;
+      body.vy = 0;
+      continue;
+    }
+    body.vx *= 0.58;
+    body.vy *= 0.58;
+    const speed = Math.hypot(body.vx, body.vy);
+    if (speed > 40) {
+      body.vx *= 40 / speed;
+      body.vy *= 40 / speed;
+    }
+    body.x += body.vx;
+    body.y += body.vy;
+  }
+  heat *= 0.988;
+}
+
+function separateHalos(members) {
+  const siblings = new Map();
+  for (const group of groups) {
+    const parent = groupParent.get(group.id);
+    const list = siblings.get(parent) ?? [];
+    list.push(group.id);
+    siblings.set(parent, list);
+  }
+  for (const [parent, ids] of siblings) {
+    for (let i = 0; i < ids.length; i += 1) {
+      const a = halos.get(ids[i]);
+      for (let j = i + 1; j < ids.length; j += 1) {
+        const b = halos.get(ids[j]);
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const d = Math.hypot(dx, dy) || 1;
+        const overlap = a.r + b.r + 28 - d;
+        if (overlap > 0) {
+          const force = Math.min(overlap, 120) * 0.1;
+          nudge(members.get(ids[i]), (-dx / d) * force, (-dy / d) * force);
+          nudge(members.get(ids[j]), (dx / d) * force, (dy / d) * force);
+        }
+      }
+      for (const body of members.get(parent) ?? []) {
+        if (groupOf.get(body.id) !== parent) {
+          continue;
+        }
+        const dx = body.x - a.x;
+        const dy = body.y - a.y;
+        const d = Math.hypot(dx, dy) || 1;
+        const overlap = a.r + body.r + 22 - d;
+        if (overlap > 0) {
+          const force = Math.min(overlap, 120);
+          body.vx += (dx / d) * force * 0.16;
+          body.vy += (dy / d) * force * 0.16;
+          nudge(members.get(ids[i]), (-dx / d) * force * 0.03, (-dy / d) * force * 0.03);
+        }
+      }
+    }
+  }
+}
+
+function nudge(list, dx, dy = 0) {
+  if (!list) {
+    return;
+  }
+  for (const body of list) {
+    body.vx += dx;
+    body.vy += dy;
+  }
+}
+
+function updateHalos() {
+  const ordered = [...groups].sort((a, b) => b.depth - a.depth);
+  const extent = new Map();
+  for (const body of bodies.values()) {
+    const group = groupOf.get(body.id);
+    const list = extent.get(group) ?? [];
+    list.push({ x: body.x, y: body.y, r: body.r });
+    extent.set(group, list);
+  }
+  for (const group of ordered) {
+    const list = extent.get(group.id) ?? [];
+    const halo = halos.get(group.id);
+    if (list.length === 0 || !halo) {
+      continue;
+    }
+    let x = 0;
+    let y = 0;
+    for (const item of list) {
+      x += item.x;
+      y += item.y;
+    }
+    x /= list.length;
+    y /= list.length;
+    let r = 0;
+    for (const item of list) {
+      r = Math.max(r, Math.hypot(item.x - x, item.y - y) + item.r);
+    }
+    r += 16;
+    halo.x += (x - halo.x) * 0.3;
+    halo.y += (y - halo.y) * 0.3;
+    halo.r += (r - halo.r) * 0.25;
+    const parent = groupParent.get(group.id);
+    const up = extent.get(parent) ?? [];
+    up.push({ x: halo.x, y: halo.y, r: halo.r });
+    extent.set(parent, up);
+  }
+}
+
+/* ---------- Camera ---------- */
+
+function updateCamera(dt) {
+  const t = now();
+  if (cam.fit && t < cam.fit.until) {
+    const box = bounds(cam.fit.hits ? new Set(bodyHits.keys()) : cam.fit.ids);
+    if (box) {
+      const free = freeArea();
+      const k = clamp(Math.min((free.x2 - free.x1 - 60) / Math.max(box.w, 1), (free.y2 - free.y1 - 40) / Math.max(box.h, 1)), 0.05, 2.2);
+      cam.tk = cam.fit.zoomIn ? k : Math.min(cam.tk, k);
+      cam.tx = (box.x1 + box.x2) / 2 - ((free.x1 + free.x2) / 2 - W / 2) / cam.tk;
+      cam.ty = (box.y1 + box.y2) / 2 - ((free.y1 + free.y2) / 2 - H / 2) / cam.tk;
+    }
+  } else if (cam.fit) {
+    cam.fit = null;
+  }
+  if (cam.follow && t < cam.followUntil) {
+    const body = bodies.get(cam.follow);
+    if (body) {
+      const free = freeArea();
+      cam.tx = body.x - ((free.x1 + free.x2) / 2 - W / 2) / cam.tk;
+      cam.ty = body.y - ((free.y1 + free.y2) / 2 - H / 2) / cam.tk;
+    }
+  } else {
+    cam.follow = "";
+  }
+  const ease = reduceMotion.matches ? 1 : 1 - Math.pow(0.0015, dt);
+  cam.x += (cam.tx - cam.x) * ease;
+  cam.y += (cam.ty - cam.y) * ease;
+  cam.k += (cam.tk - cam.k) * ease;
+}
+
+function bounds(ids) {
+  let x1 = Infinity;
+  let y1 = Infinity;
+  let x2 = -Infinity;
+  let y2 = -Infinity;
+  const take = (x, y, r) => {
+    x1 = Math.min(x1, x - r);
+    y1 = Math.min(y1, y - r);
+    x2 = Math.max(x2, x + r);
+    y2 = Math.max(y2, y + r);
+  };
+  for (const body of bodies.values()) {
+    if (!ids || ids.has(body.id)) {
+      take(body.x, body.y, body.r + 30);
+    }
+  }
+  if (!ids) {
+    for (const halo of halos.values()) {
+      take(halo.x, halo.y, halo.r + 20);
+    }
+  }
+  if (x1 === Infinity) {
+    return null;
+  }
+  return { x1, y1, x2, y2, w: x2 - x1, h: y2 - y1 };
+}
+
+/* The part of the window that no floating panel covers. */
+function freeArea() {
+  const area = { x1: 0, y1: 72, x2: W, y2: H - 80 };
+  if (W > 900) {
+    const lens = $("#lens");
+    if (lens.offsetParent !== null) {
+      area.x1 = lens.getBoundingClientRect().right;
+    }
+    if (!inspector.hidden) {
+      area.x2 = inspector.getBoundingClientRect().left;
+    }
+    if (!wave.hidden) {
+      area.y1 = wave.getBoundingClientRect().bottom;
+    }
+  }
+  return area;
+}
+
+function fitAll() {
+  cam.fit = { until: now() + 0.9, ids: null, zoomIn: true };
+}
+
+function zoomAt(sx, sy, factor) {
+  const world = toWorld(sx, sy);
+  const k = clamp(cam.k * factor, 0.04, 4);
+  cam.k = cam.tk = k;
+  cam.x = cam.tx = world.x - (sx - W / 2) / k;
+  cam.y = cam.ty = world.y - (sy - H / 2) / k;
+  cam.fit = null;
+  cam.follow = "";
+}
+
+function toWorld(sx, sy) {
+  return { x: (sx - W / 2) / cam.k + cam.x, y: (sy - H / 2) / cam.k + cam.y };
+}
+
+function toScreen(x, y) {
+  return { x: (x - cam.x) * cam.k + W / 2, y: (y - cam.y) * cam.k + H / 2 };
+}
+
+/* ---------- Frame ---------- */
+
+let lastFrame = performance.now();
+let shownZoom = "";
+
+function frame(time) {
+  const dt = Math.min(0.05, (time - lastFrame) / 1000);
+  lastFrame = time;
+  if (tree) {
+    tick();
+    updateHalos();
+    updateCamera(dt);
+    updateImpact();
+    updateEmphasis(dt);
+  }
+  render();
+  requestAnimationFrame(frame);
+}
+
+function updateEmphasis(dt) {
+  const ease = 1 - Math.pow(0.004, dt);
+  const hop = waveHop();
+  const impactLead = impact && !hovered && !pickedEdge;
+  for (const body of bodies.values()) {
+    let target = 1;
+    if (focusBodies && !impactLead) {
+      target = focusBodies.has(body.id) ? 1 : 0.14;
+    } else if (impactLead) {
+      const hit = bodyHits.get(body.id);
+      target = hit && hop >= hit.hop ? 1 : 0.2;
+      if (focusBodies && focusBodies.has(body.id)) {
+        target = Math.max(target, 0.75);
+      }
+    }
+    body.glow += (target - body.glow) * ease;
+  }
+  for (const edge of edges) {
+    let target = 0.3;
+    if (edge === hoveredEdge || edge === pickedEdge) {
+      target = 1;
+    } else if (focusEdges && !impactLead) {
+      target = focusEdges.has(edge.key) ? 0.95 : 0.03;
+    } else if (impactLead) {
+      const hit = impactEdges.get(edge.key);
+      target = hit && hop >= hit.hop - 0.1 ? 0.9 : 0.05;
+    }
+    edge.glow += (target - edge.glow) * ease;
+  }
+}
+
+function render() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  drawBackdrop();
+  if (!tree) {
+    return;
+  }
+  const k = cam.k;
+  ctx.setTransform(DPR * k, 0, 0, DPR * k, DPR * (W / 2 - cam.x * k), DPR * (H / 2 - cam.y * k));
+  drawHalos();
+  drawEdges();
+  drawStubs();
+  drawParticles();
+  drawTrails();
+  drawEffects();
+  drawLeaving();
+  drawBodies();
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  drawLabels();
+  const zoom = `${Math.round(cam.k * 100)}%`;
+  if (zoom !== shownZoom) {
+    shownZoom = zoom;
+    $("#zoom-level").textContent = zoom;
+  }
+}
+
+function drawBackdrop() {
+  ctx.fillStyle = COLOR.sheet;
+  ctx.fillRect(0, 0, W, H);
+  let step = 44 * cam.k;
+  while (step < 22) {
+    step *= 2;
+  }
+  while (step > 88) {
+    step /= 2;
+  }
+  const ox = (((W / 2 - cam.x * cam.k) % step) + step) % step;
+  const oy = (((H / 2 - cam.y * cam.k) % step) + step) % step;
+  ctx.fillStyle = "rgba(150, 172, 214, 0.075)";
+  for (let x = ox; x < W; x += step) {
+    for (let y = oy; y < H; y += step) {
+      ctx.fillRect(x - 0.75, y - 0.75, 1.5, 1.5);
+    }
+  }
+  if (vignette) {
+    ctx.fillStyle = vignette;
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+
+function drawHalos() {
+  const k = cam.k;
+  const ordered = [...groups].sort((a, b) => a.depth - b.depth);
+  for (const group of ordered) {
+    const halo = halos.get(group.id);
+    if (!halo || halo.r < 2) {
+      continue;
+    }
+    const kind = tree.get(group.id).kind;
+    const color = COLOR[kind];
+    const chosen = selected === group.id;
+    const dim = focusBodies && !chosen ? 0.55 : 1;
+    ctx.beginPath();
+    ctx.arc(halo.x, halo.y, halo.r, 0, Math.PI * 2);
+    ctx.fillStyle = tint(color, (0.05 + group.depth * 0.012) * dim);
+    ctx.fill();
+    ctx.lineWidth = (chosen ? 2 : 1.1) / k;
+    ctx.strokeStyle = tint(color, (chosen ? 0.85 : 0.34) * dim);
+    ctx.stroke();
+  }
+}
+
+function edgeGeometry(edge) {
+  const p = bodies.get(edge.a);
+  const q = bodies.get(edge.b);
+  if (!p || !q) {
+    return null;
+  }
+  const dx = q.x - p.x;
+  const dy = q.y - p.y;
+  const d = Math.hypot(dx, dy) || 1;
+  const bend = d * CURVE[edge.kind];
+  const cx = (p.x + q.x) / 2 - (dy / d) * bend;
+  const cy = (p.y + q.y) / 2 + (dx / d) * bend;
+  const sd = Math.hypot(cx - p.x, cy - p.y) || 1;
+  const ed = Math.hypot(cx - q.x, cy - q.y) || 1;
+  const pr = p.r * appear(p);
+  const qr = q.r * appear(q);
+  const g = {
+    sx: p.x + ((cx - p.x) / sd) * pr,
+    sy: p.y + ((cy - p.y) / sd) * pr,
+    cx,
+    cy,
+    ex: q.x + ((cx - q.x) / ed) * (qr + 3 / cam.k),
+    ey: q.y + ((cy - q.y) / ed) * (qr + 3 / cam.k),
+  };
+  g.len = Math.max(1, Math.hypot(g.ex - g.sx, g.ey - g.sy) * 1.04);
+  edge.g = g;
+  return g;
+}
+
+function quad(g, t) {
+  const u = 1 - t;
+  return { x: u * u * g.sx + 2 * u * t * g.cx + t * t * g.ex, y: u * u * g.sy + 2 * u * t * g.cy + t * t * g.ey };
+}
+
+function drawEdges() {
+  const k = cam.k;
+  const hop = waveHop();
+  for (const edge of edges) {
+    const g = edgeGeometry(edge);
+    if (!g || edge.glow < 0.02) {
+      continue;
+    }
+    const lit = impact && !hovered ? impactEdges.get(edge.key) : null;
+    const color = lit && hop >= lit.hop - 0.1 ? COLOR[lit.cls] : COLOR[edge.kind];
+    const width = (1 + Math.log2(edge.count) * 0.7) * (edge.glow > 0.6 ? 1.35 : 1);
+    ctx.beginPath();
+    ctx.moveTo(g.sx, g.sy);
+    ctx.quadraticCurveTo(g.cx, g.cy, g.ex, g.ey);
+    ctx.lineWidth = width / k;
+    ctx.strokeStyle = tint(color, edge.glow * 0.75);
+    if (edge.resolved === 0) {
+      ctx.setLineDash([6 / k, 5 / k]);
+      ctx.lineDashOffset = motionOn ? (-now() * 18) / k : 0;
+    } else {
+      ctx.setLineDash([]);
+    }
+    ctx.stroke();
+    if (edge.glow > 0.25) {
+      const angle = Math.atan2(g.ey - g.cy, g.ex - g.cx);
+      const size = (5 + width) / k;
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(g.ex, g.ey);
+      ctx.lineTo(g.ex - Math.cos(angle - 0.45) * size, g.ey - Math.sin(angle - 0.45) * size);
+      ctx.lineTo(g.ex - Math.cos(angle + 0.45) * size, g.ey - Math.sin(angle + 0.45) * size);
+      ctx.closePath();
+      ctx.fillStyle = tint(color, edge.glow * 0.9);
+      ctx.fill();
+    }
+  }
+  ctx.setLineDash([]);
+}
+
+function drawParticles() {
+  const k = cam.k;
+  const t = now();
+  let budget = 2600;
+  ctx.globalCompositeOperation = "lighter";
+  for (const edge of edges) {
+    if (!edge.g || edge.glow < 0.18 || budget <= 0) {
+      continue;
+    }
+    const g = edge.g;
+    const n = Math.min(4, 1 + Math.floor(Math.log2(edge.count)));
+    const speed = SPEED[edge.kind] * (edge.glow > 0.6 ? 1.35 : 1);
+    const color = COLOR[edge.kind];
+    const flicker = edge.resolved === 0 ? 0.55 + 0.45 * Math.sin(t * 7 + edge.seed * 20) : 1;
+    ctx.fillStyle = tint(color, 0.16 * edge.glow * flicker);
+    ctx.beginPath();
+    const points = [];
+    for (let i = 0; i < n; i += 1) {
+      const phase = motionOn ? ((t * speed) / g.len + i / n + edge.seed) % 1 : (i + 0.5) / n;
+      const at = quad(g, phase);
+      const fade = Math.sqrt(Math.sin(Math.PI * phase));
+      points.push([at, fade]);
+      ctx.moveTo(at.x + (5.5 * fade) / k, at.y);
+      ctx.arc(at.x, at.y, (5.5 * fade) / k, 0, Math.PI * 2);
+    }
+    ctx.fill();
+    ctx.fillStyle = tint(color, 0.95 * edge.glow * flicker);
+    ctx.beginPath();
+    for (const [at, fade] of points) {
+      ctx.moveTo(at.x + (2 * fade) / k, at.y);
+      ctx.arc(at.x, at.y, (2 * fade + 0.2) / k, 0, Math.PI * 2);
+    }
+    ctx.fill();
+    budget -= n;
+  }
+  ctx.globalCompositeOperation = "source-over";
+}
+
+function drawStubs() {
+  if (stubs.length === 0) {
+    return;
+  }
+  const body = bodies.get(anchorBody());
+  if (!body) {
+    return;
+  }
+  const k = cam.k;
+  const spread = Math.min(Math.PI * 1.3, stubs.length * 0.34);
+  const base = Math.atan2(body.y - cam.y, body.x - cam.x) || 0;
+  ctx.setLineDash([1.5 / k, 4 / k]);
+  ctx.lineWidth = 1.4 / k;
+  stubs.forEach((stub, index) => {
+    const angle = base - spread / 2 + (stubs.length === 1 ? spread / 2 : (index / (stubs.length - 1)) * spread);
+    const inner = body.r + 4 / k;
+    const outer = body.r + (58 + (index % 2) * 26) / k;
+    stub.x = body.x + Math.cos(angle) * outer;
+    stub.y = body.y + Math.sin(angle) * outer;
+    stub.angle = angle;
+    ctx.beginPath();
+    ctx.moveTo(body.x + Math.cos(angle) * inner, body.y + Math.sin(angle) * inner);
+    ctx.lineTo(stub.x, stub.y);
+    ctx.strokeStyle = tint(COLOR[stub.kind], 0.6);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(stub.x, stub.y, 3 / k, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+  ctx.setLineDash([]);
+}
+
+function drawTrails() {
+  if (!impact || !motionOn) {
+    return;
+  }
+  const hop = waveHop();
+  const k = cam.k;
+  ctx.globalCompositeOperation = "lighter";
+  for (const trail of trails) {
+    if (hop < trail.hop - 1 || hop > trail.hop + 0.35) {
+      continue;
+    }
+    const from = bodies.get(trail.from);
+    const to = bodies.get(trail.to);
+    if (!from || !to) {
+      continue;
+    }
+    const progress = clamp(hop - (trail.hop - 1), 0, 1);
+    const head = easeInOut(progress);
+    const fadeOut = hop > trail.hop ? 1 - (hop - trail.hop) / 0.35 : 1;
+    const mx = (from.x + to.x) / 2 + (to.y - from.y) * 0.12;
+    const my = (from.y + to.y) / 2 - (to.x - from.x) * 0.12;
+    const g = { sx: from.x, sy: from.y, cx: mx, cy: my, ex: to.x, ey: to.y };
+    const color = COLOR[trail.cls];
+    ctx.beginPath();
+    ctx.moveTo(g.sx, g.sy);
+    const steps = 18;
+    for (let i = 1; i <= steps; i += 1) {
+      const at = quad(g, (i / steps) * head);
+      ctx.lineTo(at.x, at.y);
+    }
+    ctx.lineWidth = 2.4 / k;
+    ctx.strokeStyle = tint(color, 0.45 * fadeOut);
+    ctx.stroke();
+    for (let i = 0; i < 7; i += 1) {
+      const at = quad(g, Math.max(0, head - i * 0.025));
+      ctx.beginPath();
+      ctx.arc(at.x, at.y, ((5 - i * 0.6) * (i === 0 ? 1.4 : 1)) / k, 0, Math.PI * 2);
+      ctx.fillStyle = tint(i === 0 ? "#ffffff" : color, (0.85 - i * 0.11) * fadeOut);
+      ctx.fill();
+    }
+  }
+  ctx.globalCompositeOperation = "source-over";
+}
+
+function drawEffects() {
+  const t = now();
+  const k = cam.k;
+  effects = effects.filter((effect) => t < effect.t0 + effect.dur);
+  for (const effect of effects) {
+    if (t < effect.t0) {
+      continue;
+    }
+    const p = (t - effect.t0) / effect.dur;
+    const e = 1 - Math.pow(1 - p, 3);
+    ctx.beginPath();
+    ctx.arc(effect.x, effect.y, Math.max(0.5, effect.from + (effect.to - effect.from) * e), 0, Math.PI * 2);
+    ctx.lineWidth = (effect.width * (1 - p * 0.6)) / k;
+    ctx.strokeStyle = tint(effect.color, 0.7 * (1 - p));
+    ctx.stroke();
+  }
+}
+
+function drawLeaving() {
+  const t = now();
+  leaving = leaving.filter((ghost) => t - ghost.t0 < 0.45);
+  for (const ghost of leaving) {
+    const p = easeInOut((t - ghost.t0) / 0.45);
+    let x = ghost.x;
+    let y = ghost.y;
+    let r = ghost.r;
+    if (ghost.mode === "absorb") {
+      x += (ghost.tx - x) * p;
+      y += (ghost.ty - y) * p;
+      r *= 1 - p * 0.8;
+    } else {
+      r *= 1 + p * 0.7;
+    }
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = tint(COLOR[ghost.kind], 0.22 * (1 - p));
+    ctx.fill();
+    ctx.lineWidth = 1.4 / cam.k;
+    ctx.strokeStyle = tint(COLOR[ghost.kind], 0.8 * (1 - p));
+    ctx.stroke();
+  }
+}
+
+function appear(body) {
+  const p = clamp((now() - body.born) / 0.55, 0, 1);
+  if (p >= 1) {
+    return 1;
+  }
+  const c = 1.7;
+  return 1 + (c + 1) * Math.pow(p - 1, 3) + c * Math.pow(p - 1, 2);
+}
+
+function drawBodies() {
+  const k = cam.k;
+  const t = now();
+  const hop = waveHop();
+  const anchor = anchorBody();
+  const list = [...bodies.values()].sort((a, b) => b.r - a.r);
+  for (const body of list) {
+    const scale = appear(body);
+    if (scale <= 0.01) {
+      continue;
+    }
+    const r = body.r * scale;
+    const alpha = body.glow;
+    const hit = bodyHits.get(body.id);
+    const lit = hit && hop >= hit.hop;
+    const color = COLOR[body.kind];
+    if (lit) {
+      const breathe = motionOn ? 0.5 + 0.5 * Math.sin(t * 2.4 + body.seed * 6) : 0.6;
+      ctx.globalCompositeOperation = "lighter";
+      ctx.beginPath();
+      ctx.arc(body.x, body.y, r + (6 + breathe * 6) / k, 0, Math.PI * 2);
+      ctx.fillStyle = tint(COLOR[hit.cls], 0.1 + breathe * 0.1);
+      ctx.fill();
+      ctx.globalCompositeOperation = "source-over";
+    }
+    ctx.beginPath();
+    ctx.arc(body.x, body.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = mix(COLOR.sheet, lit ? COLOR[hit.cls] : color, (lit ? 0.42 : 0.24) * (0.4 + 0.6 * alpha));
+    ctx.globalAlpha = 0.35 + 0.65 * alpha;
+    ctx.fill();
+    ctx.lineWidth = (body.kind === "core" ? 1.2 : 1.6) / k;
+    ctx.strokeStyle = tint(lit ? COLOR[hit.cls] : color, 0.9);
+    if (body.kind === "core") {
+      ctx.setLineDash([3 / k, 3 / k]);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (body.preview.length > 0 && r * k > 9) {
+      const ring = r * 0.52;
+      const dot = Math.max(1.2 / k, r * 0.11);
+      body.preview.forEach((kind, index) => {
+        const angle = (index / body.preview.length) * Math.PI * 2 - Math.PI / 2;
+        ctx.beginPath();
+        ctx.arc(body.x + Math.cos(angle) * ring, body.y + Math.sin(angle) * ring, dot, 0, Math.PI * 2);
+        ctx.fillStyle = tint(COLOR[kind], 0.85);
+        ctx.fill();
+      });
+      ctx.beginPath();
+      ctx.arc(body.x, body.y, r + 3.5 / k, 0, Math.PI * 2);
+      ctx.lineWidth = 1 / k;
+      ctx.strokeStyle = tint(color, 0.3);
+      ctx.stroke();
+    } else if (body.preview.length === 0) {
+      ctx.beginPath();
+      ctx.arc(body.x, body.y, r * 0.32, 0, Math.PI * 2);
+      ctx.fillStyle = tint(lit ? COLOR[hit.cls] : color, 0.75);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    if (body.treeId === selected || (body.id === anchor && body.id !== hovered)) {
+      const pulse = motionOn ? Math.sin(t * 3) * 1.5 : 0;
+      ctx.beginPath();
+      ctx.arc(body.x, body.y, r + (7 + pulse) / k, 0, Math.PI * 2);
+      ctx.lineWidth = 2 / k;
+      ctx.strokeStyle = "rgba(233, 238, 246, 0.9)";
+      ctx.stroke();
+    } else if (body.id === hovered) {
+      ctx.beginPath();
+      ctx.arc(body.x, body.y, r + 5 / k, 0, Math.PI * 2);
+      ctx.lineWidth = 1.5 / k;
+      ctx.strokeStyle = "rgba(233, 238, 246, 0.55)";
+      ctx.stroke();
+    }
+    if (body.pinned) {
+      ctx.beginPath();
+      ctx.arc(body.x, body.y - r - 4 / k, 2.5 / k, 0, Math.PI * 2);
+      ctx.fillStyle = COLOR.ink;
+      ctx.fill();
+    }
+  }
+}
+
+function drawLabels() {
+  const k = cam.k;
+  const anchor = anchorBody();
+  const hop = waveHop();
+  const placed = [];
+  haloTabs = [];
+  const fits = (rect) => placed.every((box) => rect.x2 < box.x1 || rect.x1 > box.x2 || rect.y2 < box.y1 || rect.y1 > box.y2);
+
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "center";
+  const ordered = [...groups].sort((a, b) => a.depth - b.depth);
+  for (const group of ordered) {
+    const halo = halos.get(group.id);
+    if (!halo) {
+      continue;
+    }
+    const top = toScreen(halo.x, halo.y - halo.r);
+    if (halo.r * k < 14 || top.x < -200 || top.x > W + 200 || top.y < -40 || top.y > H + 40) {
+      continue;
+    }
+    const item = tree.get(group.id);
+    const font = `600 12px ${FACE}`;
+    const name = item.name.length > 28 ? `${item.name.slice(0, 26)}…` : item.name;
+    const width = measure(name, font) + 34;
+    const rect = { x1: top.x - width / 2, y1: top.y - 11, x2: top.x + width / 2, y2: top.y + 11 };
+    if (selected !== group.id && !fits(rect)) {
+      continue;
+    }
+    placed.push(rect);
+    haloTabs.push({ id: group.id, ...rect });
+    ctx.globalAlpha = selected === group.id || (!focusBodies && !impact) ? 1 : 0.6;
+    roundRect(rect.x1, rect.y1, width, 22, 11);
+    ctx.fillStyle = selected === group.id ? mix(COLOR.sheet, COLOR[item.kind], 0.45) : mix(COLOR.sheet, COLOR[item.kind], 0.2);
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = tint(COLOR[item.kind], 0.6);
+    ctx.stroke();
+    ctx.font = font;
+    ctx.fillStyle = COLOR.ink;
+    ctx.textAlign = "left";
+    ctx.fillText(name, rect.x1 + 10, top.y + 0.5);
+    ctx.fillStyle = COLOR.mist;
+    ctx.fillText("−", rect.x2 - 17, top.y + 0.5);
+    ctx.textAlign = "center";
+    ctx.globalAlpha = 1;
+  }
+
+  const candidates = [];
+  for (const body of bodies.values()) {
+    const at = toScreen(body.x, body.y);
+    const rs = body.r * k * appear(body);
+    if (at.x < -100 || at.x > W + 100 || at.y < -60 || at.y > H + 60) {
+      continue;
+    }
+    const hit = bodyHits.get(body.id);
+    const lit = hit && hop >= hit.hop;
+    const special = body.id === hovered || body.treeId === selected || body.id === anchor;
+    const focused = focusBodies && focusBodies.has(body.id);
+    const container = body.kind === "package" || body.kind === "module";
+    const show = special || (body.glow > 0.4 && (rs >= 9 || (container && rs >= 5) || (focused && rs >= 3) || (lit && rs >= 3)));
+    if (!show) {
+      continue;
+    }
+    let priority = rs;
+    if (container) {
+      priority += 20;
+    }
+    if (focused) {
+      priority += 200;
+    }
+    if (lit) {
+      priority += 300;
+    }
+    if (special) {
+      priority += 1000;
+    }
+    candidates.push({ body, at, rs, priority, special, lit, hit });
+  }
+  candidates.sort((a, b) => b.priority - a.priority);
+  for (const item of candidates.slice(0, 420)) {
+    const { body, at, rs } = item;
+    const name = body.kind === "core" ? "top-level code" : tree.get(body.treeId).name;
+    const font = body.kind === "package" ? `600 14px ${FACE}` : body.kind === "module" ? `600 13px ${FACE}` : `400 12px ${FACE}`;
+    const width = measure(name, font);
+    const y = at.y + rs + 11;
+    const rect = { x1: at.x - width / 2 - 3, y1: y - 8, x2: at.x + width / 2 + 3, y2: y + 8 };
+    if (!item.special && !fits(rect)) {
+      continue;
+    }
+    placed.push(rect);
+    ctx.font = font;
+    ctx.globalAlpha = item.special ? 1 : clamp(body.glow * 1.2, 0, 1);
+    ctx.lineWidth = 3.5;
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "rgba(14, 23, 38, 0.92)";
+    ctx.strokeText(name, at.x, y);
+    ctx.fillStyle = item.lit ? COLOR[item.hit.cls] : COLOR.ink;
+    ctx.fillText(name, at.x, y);
+    const size = body.kind === "core" ? 0 : tree.get(body.treeId).size - (tree.get(body.treeId).symbol ? 1 : 0);
+    if (size > 0 && rs > 15) {
+      ctx.font = `600 ${Math.min(14, Math.max(10, rs * 0.32))}px ${FACE}`;
+      ctx.fillStyle = "rgba(233, 238, 246, 0.85)";
+      ctx.fillText(String(size), at.x, at.y + 0.5);
+    }
+    if (item.hit && item.lit && item.hit.n > 1 && rs > 6) {
+      const label = String(item.hit.n);
+      ctx.font = `600 11px ${FACE}`;
+      const w = measure(label, ctx.font) + 10;
+      const bx = at.x + rs * 0.7;
+      const by = at.y - rs * 0.7;
+      roundRect(bx - w / 2, by - 8, w, 16, 8);
+      ctx.fillStyle = COLOR[item.hit.cls];
+      ctx.fill();
+      ctx.fillStyle = "#1a1206";
+      ctx.fillText(label, bx, by + 0.5);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  for (const stub of stubs) {
+    if (stub.x === undefined) {
+      continue;
+    }
+    const at = toScreen(stub.x, stub.y);
+    const font = `400 11px ${FACE}`;
+    ctx.font = font;
+    const text = `${stub.text} ?`;
+    const right = Math.cos(stub.angle) >= 0;
+    ctx.textAlign = right ? "left" : "right";
+    const x = at.x + (right ? 7 : -7);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "rgba(14, 23, 38, 0.92)";
+    ctx.strokeText(text, x, at.y);
+    ctx.fillStyle = COLOR.mist;
+    ctx.fillText(text, x, at.y);
+    ctx.textAlign = "center";
+  }
+}
+
+/* ---------- Pointer ---------- */
+
+let press = null;
+let pinch = null;
+let lastClick = null;
+const pointers = new Map();
+
+canvas.addEventListener("pointerdown", (event) => {
+  if (!tree) {
+    return;
+  }
+  canvas.setPointerCapture(event.pointerId);
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  menu.hidden = true;
+  matches.hidden = true;
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), k: cam.k };
+    press = null;
+    return;
+  }
+  if (event.button !== 0) {
+    return;
+  }
+  const body = bodyAt(event.clientX, event.clientY);
+  press = { sx: event.clientX, sy: event.clientY, x0: cam.x, y0: cam.y, moved: false, body };
 });
 
-document.querySelector("#open-graph").addEventListener("click", () => {
-  document.querySelector("#file").click();
+canvas.addEventListener("pointermove", (event) => {
+  if (!tree) {
+    return;
+  }
+  if (pointers.has(event.pointerId)) {
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  }
+  if (pinch && pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, (pinch.k * (d / pinch.d)) / cam.k);
+    return;
+  }
+  if (press) {
+    const dx = event.clientX - press.sx;
+    const dy = event.clientY - press.sy;
+    if (!press.moved && Math.hypot(dx, dy) > 4) {
+      press.moved = true;
+      canvas.classList.add("dragging");
+      tooltip.hidden = true;
+      if (press.body) {
+        press.body.fixed = true;
+      }
+    }
+    if (press.moved) {
+      if (press.body) {
+        const world = toWorld(event.clientX, event.clientY);
+        press.body.x = world.x;
+        press.body.y = world.y;
+        heat = Math.max(heat, 0.35);
+      } else {
+        cam.x = cam.tx = press.x0 - dx / cam.k;
+        cam.y = cam.ty = press.y0 - dy / cam.k;
+        cam.fit = null;
+        cam.follow = "";
+      }
+    }
+    return;
+  }
+  hover(event.clientX, event.clientY);
 });
+
+canvas.addEventListener("pointerup", (event) => {
+  pointers.delete(event.pointerId);
+  if (pointers.size < 2) {
+    pinch = null;
+  }
+  canvas.classList.remove("dragging");
+  if (!press) {
+    return;
+  }
+  const done = press;
+  press = null;
+  if (done.moved) {
+    if (done.body) {
+      done.body.fixed = false;
+      done.body.pinned = true;
+    }
+    return;
+  }
+  click(event.clientX, event.clientY);
+});
+
+canvas.addEventListener("pointercancel", (event) => {
+  pointers.delete(event.pointerId);
+  pinch = null;
+  if (press && press.body) {
+    press.body.fixed = false;
+  }
+  press = null;
+});
+
+canvas.addEventListener("pointerleave", () => {
+  if (hovered || hoveredEdge) {
+    hovered = "";
+    hoveredEdge = null;
+    refreshFocus();
+  }
+  tooltip.hidden = true;
+});
+
+canvas.addEventListener(
+  "wheel",
+  (event) => {
+    if (!tree) {
+      return;
+    }
+    event.preventDefault();
+    const scale = event.deltaMode === 1 ? 16 : 1;
+    zoomAt(event.clientX, event.clientY, Math.exp(-event.deltaY * scale * (event.ctrlKey ? 0.01 : 0.0016)));
+  },
+  { passive: false },
+);
+
+canvas.addEventListener("contextmenu", (event) => {
+  event.preventDefault();
+  if (!tree) {
+    return;
+  }
+  const target = targetAt(event.clientX, event.clientY);
+  if (target.type === "body" || target.type === "halo" || target.type === "tab") {
+    openMenu(target, event.clientX, event.clientY);
+  }
+});
+
+function targetAt(sx, sy) {
+  const tab = haloTabs.find((rect) => sx >= rect.x1 && sx <= rect.x2 && sy >= rect.y1 && sy <= rect.y2);
+  if (tab) {
+    return { type: "tab", id: tab.id, closer: sx > tab.x2 - 26 };
+  }
+  const body = bodyAt(sx, sy);
+  if (body) {
+    return { type: "body", body, id: body.kind === "core" ? body.treeId : body.treeId };
+  }
+  const edge = edgeAt(sx, sy);
+  if (edge) {
+    return { type: "edge", edge };
+  }
+  const world = toWorld(sx, sy);
+  let best = null;
+  for (const group of groups) {
+    const halo = halos.get(group.id);
+    if (halo && Math.hypot(world.x - halo.x, world.y - halo.y) <= halo.r && (!best || group.depth > best.depth)) {
+      best = group;
+    }
+  }
+  if (best) {
+    return { type: "halo", id: best.id };
+  }
+  return { type: "none" };
+}
+
+function bodyAt(sx, sy) {
+  const world = toWorld(sx, sy);
+  let best = null;
+  let score = Infinity;
+  const tolerance = 4 / cam.k;
+  for (const body of bodies.values()) {
+    const d = Math.hypot(world.x - body.x, world.y - body.y);
+    if (d <= body.r + tolerance) {
+      const s = d / body.r + body.r * 0.001;
+      if (s < score) {
+        score = s;
+        best = body;
+      }
+    }
+  }
+  return best;
+}
+
+function edgeAt(sx, sy) {
+  const world = toWorld(sx, sy);
+  const tolerance = 6 / cam.k;
+  let best = null;
+  let bestD = tolerance;
+  for (const edge of edges) {
+    if (!edge.g || edge.glow < 0.1) {
+      continue;
+    }
+    for (let i = 0; i <= 16; i += 1) {
+      const at = quad(edge.g, i / 16);
+      const d = Math.hypot(at.x - world.x, at.y - world.y);
+      if (d < bestD) {
+        bestD = d;
+        best = edge;
+      }
+    }
+  }
+  return best;
+}
+
+function hover(sx, sy) {
+  const target = targetAt(sx, sy);
+  const id = target.type === "body" ? target.body.id : "";
+  const edge = target.type === "edge" ? target.edge : null;
+  canvas.classList.toggle("over", target.type === "body" || target.type === "tab" || target.type === "edge");
+  if (id !== hovered || edge !== hoveredEdge) {
+    hovered = id;
+    hoveredEdge = edge;
+    refreshFocus();
+  }
+  if (target.type === "body") {
+    const item = tree.get(target.body.treeId);
+    const lines = [];
+    if (target.body.kind === "core") {
+      lines.push("Code at the top level of this module");
+    } else {
+      lines.push([item.kind, item.path].filter(Boolean).join(" in "));
+      if (item.children.length > 0) {
+        lines.push(`${item.size - (item.symbol ? 1 : 0)} symbols inside. Double-click to open.`);
+      }
+    }
+    const hit = bodyHits.get(target.body.id);
+    if (hit && waveHop() >= hit.hop) {
+      lines.push(hit.cls === "changed" ? "Changed" : `${hit.cls} impact, ${hit.hop} ${hit.hop === 1 ? "step" : "steps"} from the change`);
+    }
+    showTooltip(target.body.kind === "core" ? `${item.name}, top level` : item.name, lines, sx, sy);
+  } else if (target.type === "edge") {
+    const e = target.edge;
+    const verb = VERB[e.kind];
+    showTooltip(`${nameOf(bodies.get(e.a).treeId)} ${verb} ${nameOf(bodies.get(e.b).treeId)}`, [
+      `${e.count} recorded ${e.count === 1 ? "edge" : "edges"}${e.resolved < e.count ? `, ${e.count - e.resolved} candidate` : ""}. Click for evidence.`,
+    ], sx, sy);
+  } else if (target.type === "tab") {
+    showTooltip(tree.get(target.id).name, ["Click to close this group."], sx, sy);
+  } else {
+    tooltip.hidden = true;
+  }
+}
+
+function click(sx, sy) {
+  const target = targetAt(sx, sy);
+  const key = target.type === "body" ? target.body.id : target.type === "edge" ? target.edge.key : `${target.type}:${target.id ?? ""}`;
+  const t = now();
+  const double = lastClick && lastClick.key === key && t - lastClick.t < 0.34;
+  lastClick = double ? null : { key, t };
+  if (double) {
+    if (target.type === "body") {
+      const body = target.body;
+      if (body.kind === "core") {
+        collapse(body.treeId);
+      } else if (canExpand(body.treeId)) {
+        expand(body.treeId);
+      } else {
+        cam.follow = body.id;
+        cam.followUntil = now() + 1;
+        cam.tk = Math.min(2.4, Math.max(cam.tk * 1.5, 20 / body.r));
+      }
+    } else if (target.type === "halo") {
+      collapse(target.id);
+    } else if (target.type === "none") {
+      fitAll();
+    }
+    return;
+  }
+  if (target.type === "body") {
+    select(target.id);
+  } else if (target.type === "tab") {
+    if (target.closer) {
+      collapse(target.id);
+    } else {
+      select(target.id);
+    }
+  } else if (target.type === "halo") {
+    select(target.id);
+  } else if (target.type === "edge") {
+    showEdge(target.edge);
+  } else {
+    clearSelection();
+  }
+}
+
+function showTooltip(title, lines, sx, sy) {
+  tooltip.replaceChildren();
+  const head = document.createElement("b");
+  head.textContent = title;
+  tooltip.append(head);
+  for (const line of lines) {
+    if (!line) {
+      continue;
+    }
+    const span = document.createElement("span");
+    span.textContent = line;
+    tooltip.append(span);
+  }
+  tooltip.hidden = false;
+  const w = tooltip.offsetWidth;
+  const h = tooltip.offsetHeight;
+  tooltip.style.left = `${Math.min(sx + 16, W - w - 8)}px`;
+  tooltip.style.top = `${Math.min(sy + 16, H - h - 8)}px`;
+}
+
+function openMenu(target, sx, sy) {
+  menu.replaceChildren();
+  const add = (label, run) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("role", "menuitem");
+    button.textContent = label;
+    button.addEventListener("click", () => {
+      menu.hidden = true;
+      run();
+    });
+    menu.append(button);
+  };
+  const id = target.id;
+  const body = target.body;
+  if (target.type === "body" && body.kind !== "core" && canExpand(id)) {
+    add("Open", () => expand(id));
+  }
+  if (target.type !== "body" || body.kind === "core") {
+    add("Close", () => collapse(id));
+  }
+  add("Simulate a change here", () => {
+    select(id);
+    simulate(id);
+  });
+  if (target.type === "body" && (edgesByBody.get(body.id) ?? []).length > 0) {
+    add("Open its neighbors", () => openNeighbors(id));
+  }
+  const parent = tree.get(id).parent;
+  if (target.type === "body" && parent && expanded.has(parent)) {
+    add(`Close ${tree.get(parent).name}`, () => collapse(parent));
+  }
+  if (target.type === "body") {
+    add(body.pinned ? "Unpin" : "Pin in place", () => {
+      body.pinned = !body.pinned;
+      heat = Math.max(heat, 0.3);
+    });
+  }
+  add("Center here", () => focusOn(id));
+  menu.hidden = false;
+  const w = menu.offsetWidth;
+  const h = menu.offsetHeight;
+  menu.style.left = `${Math.min(sx, W - w - 8)}px`;
+  menu.style.top = `${Math.min(sy, H - h - 8)}px`;
+  menu.querySelector("button")?.focus();
+}
+
+function openNeighbors(id) {
+  const own = subtree(id);
+  const others = new Set();
+  for (const symbolId of own) {
+    for (const link of [...(outIndex.get(symbolId) ?? []), ...(inIndex.get(symbolId) ?? [])]) {
+      if (!link.target || !accepts(link)) {
+        continue;
+      }
+      const other = link.source === symbolId ? link.target : link.source;
+      if (!own.has(other)) {
+        others.add(other);
+      }
+    }
+  }
+  revealMany([...others].slice(0, OPEN_CAP));
+  select(id);
+  window.setTimeout(() => {
+    if (focusBodies) {
+      cam.fit = { until: now() + 1.2, ids: new Set(focusBodies), zoomIn: true };
+    }
+  }, 350);
+}
+
+/* ---------- Inspector ---------- */
+
+function showDetail(id) {
+  const item = tree.get(id);
+  if (!item) {
+    return;
+  }
+  inspector.hidden = false;
+  const crumbs = $("#crumbs");
+  crumbs.replaceChildren();
+  for (const ancestor of ancestorsOf(id)) {
+    if (ancestor === "") {
+      continue;
+    }
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = tree.get(ancestor).name;
+    button.addEventListener("click", () => focusOn(ancestor));
+    if (crumbs.childElementCount > 0) {
+      crumbs.append("/");
+    }
+    crumbs.append(button);
+  }
+  crumbs.hidden = crumbs.childElementCount === 0;
+  $("#detail-title").textContent = item.name;
+  const kind = $("#detail-kind");
+  kind.replaceChildren();
+  const swatch = document.createElement("i");
+  swatch.className = "swatch";
+  swatch.style.background = COLOR[item.kind];
+  kind.append(swatch, item.kind === "package" ? "package folder" : item.kind);
+  const node = item.symbol;
+  if (node && node.mark) {
+    kind.append(`, recorded as ${node.mark}`);
+  }
+  const rows = [];
+  if (node) {
+    rows.push(["Qualified name", node.qualified_name]);
+    rows.push(["File", node.path]);
+    rows.push(["Lines", lineSpan(node)]);
+  } else {
+    rows.push(["Folder", item.path]);
+  }
+  if (item.children.length > 0) {
+    rows.push(["Inside", `${item.size - (node ? 1 : 0)} symbols`]);
+  }
+  fillFields(rows);
+
+  const actions = $("#actions");
+  actions.replaceChildren();
+  const action = (label, run, primary) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    if (primary) {
+      button.className = "primary";
+    }
+    button.addEventListener("click", run);
+    actions.append(button);
+  };
+  action("Simulate a change", () => simulate(id), true);
+  if (canExpand(id)) {
+    if (expanded.has(id)) {
+      action("Close", () => {
+        collapse(id);
+        showDetail(id);
+      });
+    } else {
+      action("Open", () => {
+        reveal(id);
+        expand(id);
+        showDetail(id);
+      });
+    }
+  }
+  action("Open its neighbors", () => openNeighbors(id));
+  action("Center", () => focusOn(id));
+
+  const sourceNote = $("#source-note");
+  sourceNote.hidden = !node;
+  if (node) {
+    sourceNote.textContent = node.path
+      ? `Source text is not in this graph file. It was recorded in ${node.path}${lineSpan(node) ? ` at lines ${lineSpan(node)}` : ""}.`
+      : "This graph file has no file path for this symbol.";
+  }
+  $("#neighborhood").hidden = false;
+  fillRelations(id);
+  fillImpact();
+}
+
+function fillFields(rows) {
+  const fields = $("#detail-fields");
+  fields.replaceChildren();
+  for (const [term, value] of rows) {
+    if (!value) {
+      continue;
+    }
+    const dt = document.createElement("dt");
+    dt.textContent = term;
+    const dd = document.createElement("dd");
+    dd.textContent = value;
+    fields.append(dt, dd);
+  }
+}
+
+function fillRelations(id) {
+  const box = $("#relations");
+  box.replaceChildren();
+  const own = subtree(id);
+  const container = tree.get(id).children.length > 0;
+  for (const rel of REL) {
+    if (!filters.kinds.has(rel.kind)) {
+      continue;
+    }
+    const found = new Map();
+    for (const symbolId of own) {
+      const pool = rel.dir === "out" ? outIndex.get(symbolId) : inIndex.get(symbolId);
+      for (const link of pool ?? []) {
+        if (link.kind !== rel.kind || !link.target || !filters.states.has(link.state)) {
+          continue;
+        }
+        const other = rel.dir === "out" ? link.target : link.source;
+        if (own.has(other)) {
+          continue;
+        }
+        const old = found.get(other);
+        if (!old || link.state === "resolved") {
+          found.set(other, link.state);
+        }
+      }
+    }
+    if (found.size === 0) {
+      continue;
+    }
+    box.append(relationGroup(rel.label, COLOR[rel.kind], [...found.entries()].map(([other, state]) => ({ id: other, state }))));
+  }
+  if (filters.states.has("unresolved")) {
+    const names = new Set();
+    for (const symbolId of own) {
+      for (const link of outIndex.get(symbolId) ?? []) {
+        if (!link.target && link.detail && filters.kinds.has(link.kind)) {
+          names.add(link.detail);
+        }
+      }
+    }
+    if (names.size > 0) {
+      const group = document.createElement("div");
+      group.className = "group";
+      const head = document.createElement("h3");
+      head.append("Unresolved names");
+      const small = document.createElement("small");
+      small.textContent = String(names.size);
+      head.append(small);
+      const chips = document.createElement("div");
+      chips.className = "chips";
+      const sorted = [...names].sort();
+      for (const name of sorted.slice(0, 18)) {
+        const span = document.createElement("button");
+        span.type = "button";
+        span.disabled = true;
+        span.dataset.state = "unresolved";
+        span.textContent = name;
+        chips.append(span);
+      }
+      if (sorted.length > 18) {
+        const more = document.createElement("span");
+        more.className = "more";
+        more.textContent = `${sorted.length - 18} more`;
+        chips.append(more);
+      }
+      group.append(head, chips);
+      box.append(group);
+    }
+  }
+  if (box.childElementCount === 0) {
+    const empty = document.createElement("p");
+    empty.style.cssText = "margin:0 0 12px;font-size:12px;color:var(--mist)";
+    empty.textContent = "No recorded relationship leaves or enters this with the current filters.";
+    box.append(empty);
+  } else if (container) {
+    const lead = document.createElement("p");
+    lead.style.cssText = "margin:0 0 8px;font-size:12px;color:var(--mist)";
+    lead.textContent = "Counted across everything inside, to symbols outside it.";
+    box.prepend(lead);
+  }
+}
+
+function relationGroup(label, color, items) {
+  const group = document.createElement("div");
+  group.className = "group";
+  const head = document.createElement("h3");
+  const swatch = document.createElement("i");
+  swatch.className = "swatch";
+  swatch.style.background = color;
+  const small = document.createElement("small");
+  small.textContent = String(items.length);
+  head.append(swatch, label, small);
+  const chips = document.createElement("div");
+  chips.className = "chips";
+  const seen = new Map();
+  for (const entry of items) {
+    seen.set(nameOf(entry.id), (seen.get(nameOf(entry.id)) ?? 0) + 1);
+  }
+  const chipName = (id) => {
+    const parent = tree.get(id)?.parent;
+    return seen.get(nameOf(id)) > 1 && parent ? `${nameOf(parent)}.${nameOf(id)}` : nameOf(id);
+  };
+  items.sort((a, b) => chipName(a.id).localeCompare(chipName(b.id)));
+  for (const entry of items.slice(0, 16)) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.state = entry.state;
+    button.textContent = chipName(entry.id);
+    button.title = symbols.get(entry.id)?.qualified_name || nameOf(entry.id);
+    button.addEventListener("click", () => focusOn(entry.id));
+    chips.append(button);
+  }
+  if (items.length > 16) {
+    const more = document.createElement("span");
+    more.className = "more";
+    more.textContent = `${items.length - 16} more`;
+    chips.append(more);
+  }
+  group.append(head, chips);
+  return group;
+}
+
+function showEdge(edge) {
+  pickedEdge = edge;
+  selected = "";
+  refreshFocus();
+  inspector.hidden = false;
+  $("#crumbs").replaceChildren();
+  const from = nameOf(bodies.get(edge.a).treeId);
+  const to = nameOf(bodies.get(edge.b).treeId);
+  $("#detail-title").textContent = `${from} ${VERB[edge.kind]} ${to}`;
+  const kind = $("#detail-kind");
+  kind.replaceChildren();
+  const stroke = document.createElement("i");
+  stroke.className = "stroke";
+  stroke.style.borderColor = COLOR[edge.kind];
+  if (edge.resolved === 0) {
+    stroke.style.borderTopStyle = "dashed";
+  }
+  kind.append(stroke, `${edge.kind}, ${edge.count} recorded ${edge.count === 1 ? "edge" : "edges"}`);
+  fillFields([
+    ["Resolved", String(edge.resolved)],
+    ["Candidate", String(edge.count - edge.resolved)],
+  ]);
+  const actions = $("#actions");
+  actions.replaceChildren();
+  const both = document.createElement("button");
+  both.type = "button";
+  both.textContent = "Open both ends";
+  both.addEventListener("click", () => {
+    const ends = new Set();
+    for (const link of edge.links.slice(0, OPEN_CAP)) {
+      ends.add(link.source);
+      ends.add(link.target);
+    }
+    revealMany([...ends]);
+    cam.fit = { until: now() + 1.2, ids: null, zoomIn: false };
+  });
+  actions.append(both);
+  $("#source-note").hidden = true;
+  $("#neighborhood").hidden = true;
+  const box = $("#relations");
+  box.replaceChildren();
+  const head = document.createElement("h3");
+  head.textContent = "Evidence";
+  const list = document.createElement("ul");
+  list.className = "evidence";
+  for (const link of edge.links.slice(0, 40)) {
+    const li = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.style.cssText = "all:unset;cursor:pointer;display:block";
+    button.textContent = `${nameOf(link.source)} ${VERB[link.kind]} ${nameOf(link.target)}${link.state === "candidate" ? " (candidate)" : ""}`;
+    button.addEventListener("click", () => focusOn(link.source));
+    const where = document.createElement("span");
+    where.textContent = ` ${link.evidence.path}${link.evidence.line !== null ? `:${link.evidence.line}` : ""}${link.evidence.method ? `, ${link.evidence.method}` : ""}`;
+    li.append(button, where);
+    list.append(li);
+  }
+  if (edge.links.length > 40) {
+    const li = document.createElement("li");
+    li.textContent = `${edge.links.length - 40} more`;
+    list.append(li);
+  }
+  box.append(head, list);
+  fillImpact();
+}
+
+function showImpactOnly() {
+  inspector.hidden = false;
+  $("#crumbs").replaceChildren();
+  $("#detail-title").textContent = impact.recorded ? "Recorded impact" : `Impact of ${nameOf(impact.origin)}`;
+  $("#detail-kind").replaceChildren();
+  fillFields([]);
+  $("#actions").replaceChildren();
+  $("#source-note").hidden = true;
+  $("#neighborhood").hidden = true;
+  $("#relations").replaceChildren();
+  fillImpact(true);
+}
+
+function fillImpact(bare) {
+  const box = $("#impact");
+  box.replaceChildren();
+  if (!impact) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const head = document.createElement("h3");
+  head.textContent = impact.recorded ? "Recorded impact" : `If ${nameOf(impact.origin)} changes`;
+  const lead = document.createElement("p");
+  lead.textContent = "Reach follows recorded calls, imports and inheritance backwards. A connection is structural. It does not mean the code is broken.";
+  const counts = tally();
+  const grid = document.createElement("div");
+  grid.className = "tally";
+  for (const cls of MARKS) {
+    const cell = document.createElement("div");
+    cell.style.setProperty("--c", COLOR[cls]);
+    const strong = document.createElement("strong");
+    strong.textContent = String(counts[cls]);
+    cell.append(strong, cls);
+    grid.append(cell);
+  }
+  const why = document.createElement("p");
+  why.id = "why";
+  why.hidden = true;
+  if (bare) {
+    box.append(lead, grid, why);
+    box.style.borderTop = "0";
+  } else {
+    box.append(head, lead, grid, why);
+    box.style.borderTop = "";
+  }
+  if (selected && impact.hits.has(selected)) {
+    paintWhy(why, selected);
+  }
+  const reached = [...impact.hits.entries()].filter(([, hit]) => hit.cls !== "changed").sort((a, b) => a[1].hop - b[1].hop || RANK[a[1].cls] - RANK[b[1].cls]);
+  if (reached.length === 0) {
+    const none = document.createElement("p");
+    none.textContent = "Nothing in this graph depends on it through a recorded edge. That is no known impact in this model, not proof of safety.";
+    box.append(none);
+    return;
+  }
+  const list = document.createElement("ul");
+  list.className = "reach";
+  for (const [id, hit] of reached.slice(0, 60)) {
+    const li = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    const dot = document.createElement("i");
+    dot.className = "swatch";
+    dot.style.background = COLOR[hit.cls];
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = nameOf(id);
+    const small = document.createElement("small");
+    small.textContent = `${hit.hop} ${hit.hop === 1 ? "step" : "steps"}`;
+    button.append(dot, name, small);
+    button.addEventListener("click", () => focusOn(id));
+    li.append(button);
+    list.append(li);
+  }
+  box.append(list);
+  if (reached.length > 60) {
+    const more = document.createElement("p");
+    more.textContent = `${reached.length - 60} more are lit on the map.`;
+    box.append(more);
+  }
+}
+
+function paintWhy(box, id) {
+  const chain = whySentence(id);
+  if (!chain || chain.length === 0) {
+    return;
+  }
+  box.replaceChildren();
+  if (chain[0].hit.cls === "changed") {
+    const b = document.createElement("b");
+    b.textContent = chain[0].name;
+    box.append(b, " is part of the change.");
+    box.hidden = false;
+    return;
+  }
+  chain.forEach((part, index) => {
+    const b = document.createElement("b");
+    b.textContent = part.name;
+    if (index > 0) {
+      const prev = chain[index - 1].hit;
+      const verb = prev.link ? VERB[prev.link.kind] : "reaches";
+      box.append(index === 1 ? ` ${verb} ` : `, which ${verb} `, b);
+      if (prev.link && prev.link.state === "candidate") {
+        box.append(" (a candidate match)");
+      }
+    } else {
+      box.append(b);
+    }
+  });
+  box.append(chain[chain.length - 1].hit.cls === "changed" ? ", which changed." : ".");
+  box.hidden = false;
+}
+
+function hideInspector() {
+  inspector.hidden = true;
+}
+
+/* ---------- Search ---------- */
+
+let searchHits = [];
+let searchIndex = -1;
+let searchTimer = 0;
 
 search.addEventListener("input", () => {
   window.clearTimeout(searchTimer);
-  searchTimer = window.setTimeout(() => applySearch(search.value), 120);
+  searchTimer = window.setTimeout(() => applySearch(search.value), 90);
 });
 search.addEventListener("focus", () => {
   if (search.value.trim()) {
@@ -110,1661 +2787,79 @@ search.addEventListener("keydown", (event) => {
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     event.preventDefault();
     moveSearch(event.key === "ArrowDown" ? 1 : -1);
-  }
-  if (event.key === "Enter") {
+  } else if (event.key === "Enter") {
     window.clearTimeout(searchTimer);
     applySearch(search.value);
     if (searchHits.length > 0) {
       event.preventDefault();
-      const hit = searchHits[Math.max(searchIndex, 0)];
-      selectSymbol(hit.id);
+      pickHit(searchHits[Math.max(searchIndex, 0)].id);
     }
-  }
-  if (event.key === "Escape") {
+  } else if (event.key === "Escape") {
     search.value = "";
     applySearch("");
+    search.blur();
   }
 });
-
-document.querySelector("#filters").addEventListener("change", refreshChosen);
-document.querySelector("#nodes").addEventListener("change", () => {
-  applyNodeFilter();
-  refreshChosen();
-});
-document.querySelector("#direction").addEventListener("change", (event) => {
-  direction = event.target.value;
-  focusKind = "";
-  showFocus();
-  refreshChosen();
-});
-document.querySelector("#depth").addEventListener("change", (event) => {
-  depth = Number(event.target.value);
-  refreshChosen();
-});
-clearFocus.addEventListener("click", () => {
-  focusKind = "";
-  showFocus();
-  refreshChosen();
-});
-document.querySelector("#impact-toggle").addEventListener("click", () => {
-  impactOn = !impactOn;
-  document.querySelector("#impact-toggle").setAttribute("aria-pressed", String(impactOn));
-  paintMarks();
-  if (chosenId === "") {
-    applyImpact();
-  }
-});
-document.querySelector("#toggle-explorer").addEventListener("click", () => {
-  const phone = window.matchMedia("(max-width: 800px)").matches;
-  const open = phone
-    ? document.body.classList.toggle("explorer-open")
-    : !document.body.classList.toggle("explorer-closed");
-  document.querySelector("#toggle-explorer").setAttribute("aria-pressed", String(open));
-  resizeGraph();
-});
-document.querySelector("#toggle-inspector").addEventListener("click", () => {
-  const narrow = window.matchMedia("(max-width: 1100px)").matches;
-  const open = narrow
-    ? document.body.classList.toggle("inspector-open")
-    : !document.body.classList.toggle("inspector-closed");
-  document.querySelector("#toggle-inspector").setAttribute("aria-pressed", String(open));
-  resizeGraph();
-});
-document.querySelector("#zoom-in").addEventListener("click", () => zoomBy(1.2));
-document.querySelector("#zoom-out").addEventListener("click", () => zoomBy(1 / 1.2));
-document.querySelector("#fit").addEventListener("click", () => {
-  if (cy) {
-    cy.fit(undefined, 48);
-    scheduleMap();
-  }
-});
-document.querySelector("#center").addEventListener("click", centerSelection);
-document.querySelector("#reset-layout").addEventListener("click", () => runLayout("nested"));
-document.querySelector("#layout").addEventListener("change", (event) => runLayout(event.target.value));
-document.querySelector("#toggle-map").addEventListener("click", () => {
-  const show = minimap.hidden;
-  minimap.hidden = !show;
-  document.querySelector("#toggle-map").setAttribute("aria-pressed", String(show));
-  scheduleMap();
-});
-document.querySelector("#fullscreen").addEventListener("click", () => {
-  const wrap = document.querySelector("#canvas-wrap");
-  if (document.fullscreenElement) {
-    document.exitFullscreen();
-  } else {
-    wrap.requestFullscreen();
-  }
-});
-document.querySelector("#show-hidden").addEventListener("click", () => {
-  if (cy === null) {
-    return;
-  }
-  cy.nodes().removeClass("user-hidden");
-  updateHidden();
-  scheduleMap();
-});
-minimap.addEventListener("click", (event) => {
-  if (cy === null || minimapBB === null) {
-    return;
-  }
-  const rect = minimap.getBoundingClientRect();
-  const x = (event.clientX - rect.left) / rect.width;
-  const y = (event.clientY - rect.top) / rect.height;
-  const gx = minimapBB.x1 + x * minimapBB.w;
-  const gy = minimapBB.y1 + y * minimapBB.h;
-  const z = cy.zoom();
-  cy.pan({ x: cy.width() / 2 - gx * z, y: cy.height() / 2 - gy * z });
-});
-stage.addEventListener("contextmenu", (event) => event.preventDefault());
-document.addEventListener("click", (event) => {
-  if (!menu.hidden && !menu.contains(event.target)) {
-    menu.hidden = true;
-  }
-});
-document.addEventListener("keydown", (event) => {
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-    event.preventDefault();
-    search.focus();
-    return;
-  }
-  if (event.key === "Escape") {
-    menu.hidden = true;
-    tooltip.hidden = true;
-    if (document.activeElement === search) {
-      return;
-    }
-    clearSelection();
-    return;
-  }
-  if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) {
-    return;
-  }
-  if (event.key === "f" || event.key === "F") {
-    if (cy) {
-      cy.fit(undefined, 48);
-    }
-  }
-  if (event.key === "+" || event.key === "=") {
-    zoomBy(1.2);
-  }
-  if (event.key === "-" || event.key === "_") {
-    zoomBy(1 / 1.2);
-  }
-});
-
-fetch("/graph.json")
-  .then(async (response) => {
-    if (generation !== 0 || !response.ok) {
-      return;
-    }
-    try {
-      draw(await response.json(), "graph.json", 0);
-    } catch {
-      if (generation === 0) {
-        showMessage("This file is not graph JSON.", true);
-      }
-    }
-  })
-  .catch(() => {});
-
-function showMessage(text, failed) {
-  if (cy !== null) {
-    cy.destroy();
-    cy = null;
-    window.cy = null;
-  }
-  stage.replaceChildren();
-  links = [];
-  symbols = new Map();
-  parents = new Map();
-  childIndex = new Map();
-  outIndex = new Map();
-  inIndex = new Map();
-  past = [];
-  future = [];
-  overviewReady = false;
-  level = "repository";
-  scopeId = "";
-  chosenId = "";
-  pickedLink = "";
-  search.value = "";
-  search.disabled = true;
-  searchHits = [];
-  matches.hidden = true;
-  matches.replaceChildren();
-  clearDetail();
-  document.querySelector("#tree").replaceChildren();
-  setGraphControls(false);
-  note.textContent = text;
-  note.classList.toggle("failed", failed);
-  sheet.hidden = false;
-  sheetText.textContent = text;
-  sheet.classList.toggle("failed", failed);
-  sheetHint.hidden = failed;
-  document.querySelector("#open-graph").hidden = failed;
-  showRequest(null);
-  rail.hidden = true;
-  impactEl.hidden = true;
-  document.querySelector("#impact-toggle").hidden = true;
-  minimap.hidden = true;
-  document.body.classList.remove("ready");
-}
-
-function draw(payload, fileName, ticket) {
-  if (ticket !== generation) {
-    return;
-  }
-  const graph = readGraph(payload);
-  if (typeof graph === "string") {
-    showMessage(graph, true);
-    return;
-  }
-  parents = parentsOf(graph.nodes, graph.edges);
-  symbols = new Map(graph.nodes.map((node) => [node.id, node]));
-  links = dependencyLinks(graph.nodes, graph.edges);
-  indexLinks();
-  fileLabel = fileName;
-  chosenId = "";
-  pickedLink = "";
-  focusKind = "";
-  direction = "out";
-  depth = 1;
-  document.querySelector("#direction").value = "out";
-  document.querySelector("#depth").value = "1";
-  showFocus();
-  search.value = "";
-  search.disabled = false;
-  searchHits = [];
-  matches.hidden = true;
-  matches.replaceChildren();
-  const elements = ordered(graph.nodes, parents).map((node) => {
-    const data = {
-      id: node.id,
-      label: nodeLabel(node),
-      kind: node.kind,
-    };
-    if (node.mark) {
-      data.mark = node.mark;
-    }
-    return { data, classes: node.kind === "module" ? "" : "out-of-view" };
-  });
-  if (cy !== null) {
-    cy.destroy();
-  }
-  document.body.classList.add("ready");
-  rail.hidden = false;
-  void document.querySelector("#workspace").offsetWidth;
-  cy = cytoscape({
-    container: stage,
-    elements,
-    wheelSensitivity: 0.2,
-    boxSelectionEnabled: true,
-    style: graphStyle(),
-  });
-  window.cy = cy;
-  bindGraph();
-  indexChildren();
-  enterOverview(false);
-  const tally = { module: 0, class: 0, function: 0, method: 0 };
-  let marked = 0;
-  for (const node of graph.nodes) {
-    tally[node.kind] += 1;
-    if (node.mark) {
-      marked += 1;
-    }
-  }
-  const total = graph.nodes.length;
-  document.querySelector("#count-total").textContent = total === 1 ? "1 symbol" : `${total} symbols`;
-  const nouns = { module: "modules", class: "classes", function: "functions", method: "methods" };
-  for (const kind of KINDS) {
-    const count = tally[kind];
-    document.querySelector(`#count-${kind}`).textContent = `${count} ${count === 1 ? kind : nouns[kind]}`;
-  }
-  const relationships = links.length;
-  document.querySelector("#count-links").textContent =
-    relationships === 1 ? "1 relationship" : `${relationships} relationships`;
-  buildTree();
-  fillImpact();
-  document.querySelector("#impact-toggle").hidden = marked === 0;
-  clearDetail();
-  note.textContent = fileName;
-  note.classList.remove("failed");
-  sheet.hidden = true;
-  document.body.classList.add("ready");
-  showRequest(graph.request);
-  rail.hidden = false;
-  setGraphControls(true);
-  minimap.hidden = false;
-  scheduleMap();
-}
-
-function graphStyle() {
-  return [
-    {
-      selector: "node",
-      style: {
-        label: "data(label)",
-        "font-family": FACE,
-        "font-size": 13,
-        "text-wrap": "wrap",
-        "text-max-width": 140,
-        "text-valign": "center",
-        "text-halign": "center",
-        color: "#e7eef2",
-        "background-color": "#1e2631",
-        "border-width": 1.5,
-        "border-color": "#93a6b4",
-        shape: "round-rectangle",
-      },
-    },
-    {
-      selector: "node.childless",
-      style: { width: "label", height: 52, padding: "8px" },
-    },
-    { selector: "node.childless[mark]", style: { height: 48 } },
-    {
-      selector: "node:parent",
-      style: {
-        padding: "48px",
-        "text-valign": "top",
-        "text-margin-y": 26,
-        "background-opacity": 0.45,
-      },
-    },
-    { selector: "node:parent[mark]", style: { "text-margin-y": 22 } },
-    { selector: 'node[kind = "module"]', style: { "background-color": "#2a2140", "border-color": "#c4b5fd", color: "#f3eefe" } },
-    { selector: 'node[kind = "class"]', style: { "background-color": "#12302e", "border-color": "#5eead4", color: "#e7fffb" } },
-    { selector: 'node[kind = "function"]', style: { "background-color": "#14291c", "border-color": "#86efac", color: "#edfff3" } },
-    { selector: 'node[kind = "method"]', style: { "background-color": "#2a2412", "border-color": "#fbbf24", color: "#fff6dc" } },
-    { selector: "node.on-path", style: { "border-color": "#7eb6ff", "border-width": 2 } },
-    { selector: "node.chosen", style: { "border-width": 3, "border-color": "#f4f7f8" } },
-    { selector: "node.hit", style: { "border-width": 3, "border-color": "#7eb6ff" } },
-    { selector: "node.pinned", style: { "border-style": "double", "border-width": 4 } },
-    { selector: "node.marked", style: { "overlay-opacity": 0.18, "overlay-color": "#e7eef2", "overlay-padding": 4 } },
-    { selector: "node.quiet, node.dim, node.impact-quiet", style: { opacity: 0.28 } },
-    { selector: "node.near", style: { opacity: 1 } },
-    { selector: "node.concealed, node.user-hidden, node.out-of-view", style: { display: "none" } },
-    {
-      selector: 'node[kind = "ghost"]',
-      style: {
-        "background-color": "#181e27",
-        "border-style": "dashed",
-        "border-color": "#93a6b4",
-        color: "#c5d4de",
-        width: "label",
-        height: 32,
-        padding: "8px",
-      },
-    },
-    {
-      selector: "edge",
-      style: {
-        width: 1.6,
-        "curve-style": "unbundled-bezier",
-        "control-point-distances": "data(bend)",
-        "control-point-weights": 0.5,
-        "target-arrow-shape": "triangle",
-        "arrow-scale": 0.8,
-        "line-color": "#7eb6ff",
-        "target-arrow-color": "#7eb6ff",
-        label: "data(caption)",
-        "font-family": FACE,
-        "font-size": 10,
-        color: "#d5e2ea",
-        "text-background-color": "#10141a",
-        "text-background-opacity": 1,
-        "text-background-padding": "2px",
-      },
-    },
-    { selector: 'edge[kind = "IMPORTS"]', style: { "line-color": "#e2b15a", "target-arrow-color": "#e2b15a" } },
-    { selector: 'edge[kind = "INHERITS"]', style: { "line-color": "#f0a3c2", "target-arrow-color": "#f0a3c2" } },
-    { selector: 'edge[state = "candidate"]', style: { "line-style": "dashed", "line-dash-pattern": [6, 4] } },
-    { selector: 'edge[state = "unresolved"]', style: { "line-style": "dotted", "line-dash-pattern": [1, 4] } },
-    { selector: "edge.picked", style: { width: 3.5 } },
-  ];
-}
-
-function bindGraph() {
-  cy.on("tap", "node", (event) => {
-    menu.hidden = true;
-    const node = event.target;
-    if (node.data("kind") === "ghost") {
-      showEdgeDetail(node.data("linkId"));
-      return;
-    }
-    if (node.data("kind") === "module" && level === "repository") {
-      focusModule(node.id());
-      return;
-    }
-    exploreSymbol(node.id(), true);
-    openInspector();
-  });
-  cy.on("dbltap", "node", (event) => {
-    const node = event.target;
-    if (node.data("kind") === "ghost") {
-      return;
-    }
-    if (node.data("kind") === "module") {
-      openModule(node.id(), true);
-      return;
-    }
-    direction = "both";
-    depth = 1;
-    focusKind = "";
-    document.querySelector("#direction").value = "both";
-    document.querySelector("#depth").value = "1";
-    showFocus();
-    exploreSymbol(node.id(), true);
-  });
-  cy.on("tap", "edge", (event) => {
-    const linkId = event.target.data("linkId");
-    if (linkId) {
-      showEdgeDetail(linkId);
-    } else {
-      showRollup(event.target);
-    }
-  });
-  cy.on("tap", (event) => {
-    if (event.target === cy) {
-      clearSelection();
-    }
-  });
-  cy.on("cxttap", "node", (event) => {
-    const node = event.target;
-    if (node.data("kind") === "ghost") {
-      showEdgeDetail(node.data("linkId"));
-      return;
-    }
-    openMenu(node, event.originalEvent);
-  });
-  cy.on("mouseover", "node", (event) => showTooltip(event.target));
-  cy.on("mouseout", "node", () => {
-    tooltip.hidden = true;
-  });
-  cy.on("pan zoom drag", scheduleMap);
-  cy.on("select", "node", () => {
-    const count = cy.nodes(":selected").filter((node) => node.data("kind") !== "ghost").length;
-    if (count > 1) {
-      note.textContent = `${count} symbols selected`;
-    }
-  });
-}
-
-function showLinks(node, keepPick, skipFit) {
-  const keep = keepPick ? pickedLink : "";
-  clearLinks();
-  node.addClass("chosen");
-  chosenId = node.id();
-  reveal(node.id());
-  const mine = collect(node.id());
-  drawEdges(mine);
-  highlightNeighborhood(node, mine);
-  const kept = keep !== "" && mine.some((link) => link.id === keep);
-  if (kept) {
-    markLink(keep);
-  } else {
-    pickedLink = "";
-    showNodeDetail(node.id());
-  }
-  fillEdgeList(mine);
-  markTree(node.id());
-  const symbol = symbols.get(node.id());
-  const title = symbol ? displayName(symbol) : node.id();
-  let summary = mine.length === 1 ? "1 relationship" : `${mine.length} relationships`;
-  if (mine.length === 0) {
-    summary = "no relationships in this neighborhood";
-  }
-  note.textContent = `${title}: ${summary}`;
-  revealOutside(node);
-  if (skipFit) {
-    scheduleMap();
-    return;
-  }
-  if (mine.length > 0) {
-    let shown = node.union(cy.nodes('[kind = "ghost"]'));
-    cy.edges().forEach((edge) => {
-      shown = shown.union(edge.source()).union(edge.target());
-      shown = shown.union(edge.source().ancestors()).union(edge.target().ancestors());
-    });
-    cy.fit(shown, 56);
-  } else {
-    cy.fit(node.union(node.ancestors()), 72);
-  }
-  scheduleMap();
-}
-
-function collect(rootId) {
-  const seen = new Set([rootId]);
-  let frontier = [rootId];
-  const chosen = [];
-  const used = new Set();
-  for (let level = 0; level < depth; level += 1) {
-    const next = [];
-    for (const id of frontier) {
-      const pool = [];
-      if (direction === "out" || direction === "both") {
-        pool.push(...(outIndex.get(id) ?? []));
-      }
-      if (direction === "in" || direction === "both") {
-        pool.push(...(inIndex.get(id) ?? []));
-      }
-      for (const link of pool) {
-        if (used.has(link.id) || !accepts(link)) {
-          continue;
-        }
-        if (focusKind && link.kind !== focusKind) {
-          continue;
-        }
-        used.add(link.id);
-        chosen.push(link);
-        const other = link.source === id ? link.target : link.source;
-        if (other && !seen.has(other)) {
-          seen.add(other);
-          next.push(other);
-        }
-      }
-    }
-    frontier = next;
-  }
-  return chosen;
-}
-
-function drawEdges(mine) {
-  const groups = new Map();
-  for (const link of mine) {
-    const bucket = groups.get(link.source) ?? [];
-    bucket.push(link);
-    groups.set(link.source, bucket);
-  }
-  cy.batch(() => {
-    for (const bucket of groups.values()) {
-      bucket.forEach((link, index) => {
-        const bend = (index - (bucket.length - 1) / 2) * 50;
-        let target = link.target;
-        if (link.state === "unresolved") {
-          const source = cy.getElementById(link.source);
-          if (source.empty()) {
-            return;
-          }
-          target = addGhost(link, source.boundingBox(), bend);
-        }
-        if (!target || cy.getElementById(target).empty()) {
-          return;
-        }
-        cy.add({
-          data: {
-            id: `link-${link.id}`,
-            linkId: link.id,
-            source: link.source,
-            target,
-            kind: link.kind,
-            state: link.state,
-            caption: link.kind,
-            bend,
-          },
-        });
-      });
-    }
-  });
-}
-
-function addGhost(link, box, bend) {
-  const ghost = `ghost-${link.id}`;
-  cy.add({
-    data: {
-      id: ghost,
-      linkId: link.id,
-      label: link.detail || "(unresolved)",
-      kind: "ghost",
-    },
-  });
-  cy.getElementById(ghost).position({
-    x: box.x2 + 110,
-    y: (box.y1 + box.y2) / 2 + bend,
-  });
-  return ghost;
-}
-
-function highlightNeighborhood(node, mine) {
-  cy.nodes().removeClass("near quiet impact-quiet");
-  const near = new Set([node.id()]);
-  for (const link of mine) {
-    near.add(link.source);
-    if (link.target) {
-      near.add(link.target);
-    }
-  }
-  const keep = new Set(near);
-  for (const id of near) {
-    let parent = parents.get(id);
-    while (parent) {
-      keep.add(parent);
-      parent = parents.get(parent);
-    }
-  }
-  cy.nodes().forEach((item) => {
-    if (item.data("kind") === "ghost") {
-      return;
-    }
-    if (keep.has(item.id())) {
-      item.addClass("near");
-    } else {
-      item.addClass("quiet");
-    }
-  });
-}
-
-function clearSelection() {
-  clearLinks();
-  chosenId = "";
-  pickedLink = "";
-  clearDetail();
-  markTree("");
-  if (cy) {
-    cy.nodes().removeClass("quiet near impact-quiet");
-    applyImpact();
-  }
-  note.textContent = fileLabel;
-  updateHistoryButtons();
-  scheduleMap();
-}
-
-function runLayout(name) {
-  if (cy === null) {
-    return;
-  }
-  layoutName = name;
-  document.querySelector("#layout").value = name;
-  const keep = chosenId;
-  clearLinks();
-  const nodes = cy.nodes().filter((node) => node.data("kind") !== "ghost" && !node.locked() && node.visible());
-  try {
-    if (name === "nested") {
-      layoutNested();
-    } else if (name === "cose") {
-      nodes.layout({
-        name: "cose",
-        animate: false,
-        padding: 40,
-        fit: true,
-        randomize: false,
-        nodeDimensionsIncludeLabels: true,
-        idealEdgeLength: 90,
-        nodeRepulsion: 8000,
-      }).run();
-    } else if (name === "breadthfirst") {
-      nodes.layout({
-        name: "breadthfirst",
-        directed: true,
-        padding: 40,
-        spacingFactor: 1.2,
-        fit: true,
-        animate: false,
-      }).run();
-    } else if (name === "circle") {
-      nodes.layout({ name: "circle", padding: 40, fit: true, animate: false, avoidOverlap: true }).run();
-    }
-  } catch {
-    note.textContent = "This layout could not be applied.";
-    if (name !== "nested") {
-      runLayout("nested");
-      return;
-    }
-  }
-  if (keep) {
-    const node = cy.getElementById(keep);
-    if (node.nonempty()) {
-      showLinks(node, true);
-      return;
-    }
-  }
-  applyImpact();
-  scheduleMap();
-}
-
-function layoutNested() {
-  const kidsOf = new Map();
-  for (const symbol of symbols.values()) {
-    const parent = parents.get(symbol.id) ?? "";
-    const list = kidsOf.get(parent) ?? [];
-    list.push(symbol.id);
-    kidsOf.set(parent, list);
-  }
-  for (const list of kidsOf.values()) {
-    list.sort((a, b) => {
-      const left = symbols.get(a);
-      const right = symbols.get(b);
-      return (left.start_line ?? 0) - (right.start_line ?? 0) || left.name.localeCompare(right.name);
-    });
-  }
-  const place = (parentId) => {
-    const ids = kidsOf.get(parentId) ?? [];
-    for (const id of ids) {
-      place(id);
-    }
-    let x = 0;
-    let y = 0;
-    let rowHeight = 0;
-    const limit = parentId === "" ? 920 : 520;
-    for (const id of ids) {
-      const node = cy.getElementById(id);
-      if (node.empty() || !node.visible() || node.locked()) {
-        continue;
-      }
-      const box = node.boundingBox();
-      if (x > 0 && x + box.w > limit) {
-        x = 0;
-        y += rowHeight + 40;
-        rowHeight = 0;
-      }
-      node.union(node.descendants()).shift({ x: x - box.x1, y: y - box.y1 });
-      const placed = node.boundingBox();
-      x = placed.x2 + 40;
-      rowHeight = Math.max(rowHeight, placed.h);
-    }
-  };
-  place("");
-  cy.fit(undefined, 56);
-}
-
-function clearLinks() {
-  if (cy === null) {
-    return;
-  }
-  cy.batch(() => {
-    cy.nodes('[kind = "ghost"]').remove();
-    cy.edges().remove();
-    cy.nodes().removeClass("chosen near quiet");
-  });
-}
-
-function selectSymbol(id) {
-  matches.hidden = true;
-  const symbol = symbols.get(id);
-  if (symbol && symbol.kind === "module") {
-    openModule(id, true);
-    return;
-  }
-  exploreSymbol(id, true);
-}
-
-
-function indexChildren() {
-  childIndex = new Map();
-  for (const [child, parent] of parents) {
-    const list = childIndex.get(parent) ?? [];
-    list.push(child);
-    childIndex.set(parent, list);
-  }
-}
-
-function descendantIds(id) {
-  const out = [];
-  const walk = (current) => {
-    for (const child of childIndex.get(current) ?? []) {
-      out.push(child);
-      walk(child);
-    }
-  };
-  walk(id);
-  return out;
-}
-
-function moduleOf(id) {
-  let cursor = id;
-  const seen = new Set();
-  while (cursor && !seen.has(cursor)) {
-    seen.add(cursor);
-    const node = symbols.get(cursor);
-    if (node && node.kind === "module") {
-      return cursor;
-    }
-    cursor = parents.get(cursor);
-  }
-  return "";
-}
-
-function roleSentence(node) {
-  const where = node.path ? ` Recorded in ${node.path}` : "";
-  const lines = lineSpan(node);
-  const at = lines ? ` at lines ${lines}` : "";
-  if (node.kind === "module") {
-    return `Module ${node.name}. It contains ${descendantIds(node.id).length} recorded symbols.${where}.`;
-  }
-  const mod = moduleOf(node.id);
-  const parentName = mod && mod !== node.id ? ` in module ${symbols.get(mod).name}` : "";
-  return `${node.kind} ${displayName(node)}${parentName}.${where}${at}.`;
-}
-
-function mappedNodes() {
-  return cy.nodes().filter((node) => !node.hasClass("out-of-view") && !node.hasClass("concealed") && !node.hasClass("user-hidden"));
-}
-
-function snapshot() {
-  const positions = {};
-  mappedNodes().forEach((node) => {
-    positions[node.id()] = { ...node.position() };
-  });
-  return {
-    level,
-    scopeId,
-    chosenId,
-    hidden: cy.nodes(".out-of-view").map((node) => node.id()),
-    positions,
-    trail: trail.map((crumb) => ({ ...crumb })),
-    place: document.querySelector("#place").textContent,
-  };
-}
-
-function pushHistory() {
-  if (restoring || cy === null) {
-    return;
-  }
-  past.push(snapshot());
-  if (past.length > 40) {
-    past.shift();
-  }
-  future = [];
-  updateHistoryButtons();
-}
-
-function applySnap(snap) {
-  restoring = true;
-  level = snap.level;
-  scopeId = snap.scopeId;
-  cy.batch(() => {
-    cy.nodes().forEach((node) => {
-      if (node.data("kind") === "ghost") {
-        return;
-      }
-      node.toggleClass("out-of-view", snap.hidden.includes(node.id()));
-    });
-  });
-  clearLinks();
-  if (level === "repository") {
-    drawModuleEdges();
-  } else {
-    drawScopeEdges();
-  }
-  for (const [id, pos] of Object.entries(snap.positions)) {
-    const node = cy.getElementById(id);
-    if (node.nonempty()) {
-      node.position(pos);
-    }
-  }
-  chosenId = snap.chosenId || "";
-  if (chosenId && level === "symbol" && cy.getElementById(chosenId).nonempty()) {
-    showLinks(cy.getElementById(chosenId), false, true);
-  } else if (chosenId && cy.getElementById(chosenId).nonempty()) {
-    cy.getElementById(chosenId).addClass("chosen");
-    showNodeDetail(chosenId);
-  } else {
-    clearDetail();
-  }
-  if (snap.trail) {
-    setTrail(snap.trail);
-  } else {
-    paintTrail();
-  }
-  if (snap.place) {
-    setPlace(snap.place);
-  }
-  restoring = false;
-  updateHistoryButtons();
-  cy.fit(mappedNodes(), 64);
-  scheduleMap();
-}
-
-function updateHistoryButtons() {
-  document.querySelector("#back").disabled = past.length === 0;
-  document.querySelector("#forward").disabled = future.length === 0;
-  document.querySelector("#bookmark").disabled = chosenId === "";
-}
-
-function enterOverview(record) {
-  if (cy === null) {
-    return;
-  }
-  if (record) {
-    pushHistory();
-  }
-  level = "repository";
-  scopeId = "";
-  chosenId = "";
-  cy.nodes().removeClass("out-of-view");
-  cy.nodes().forEach((node) => {
-    if (node.data("kind") === "ghost") {
-      return;
-    }
-    if (node.data("kind") !== "module") {
-      node.addClass("out-of-view");
-    }
-  });
-  clearLinks();
-  const rollups = drawModuleEdges();
-  const visible = mappedNodes();
-  if (!overviewReady) {
-    layoutModules();
-    overviewReady = true;
-  } else {
-    cy.fit(visible, 64);
-  }
-  setTrail([{ id: "", label: "Repository" }]);
-  const gap = rollups === 0 ? " No resolved edge connects two modules in this file." : "";
-  setPlace(`Repository overview · ${visible.length} modules.${gap}`);
-  note.textContent = fileLabel;
-  clearDetail();
-  updateHistoryButtons();
-  scheduleMap();
-}
-
-function openModule(id, record, layout = true) {
-  const symbol = symbols.get(id);
-  if (!symbol || symbol.kind !== "module" || cy === null) {
-    return;
-  }
-  if (record) {
-    pushHistory();
-  }
-  level = "module";
-  scopeId = id;
-  const keep = new Set(descendantIds(id));
-  keep.add(id);
-  cy.batch(() => {
-    cy.nodes().forEach((node) => {
-      if (node.data("kind") === "ghost") {
-        return;
-      }
-      node.toggleClass("out-of-view", !keep.has(node.id()));
-    });
-  });
-  clearLinks();
-  if (layout) {
-    drawScopeEdges();
-    const visible = mappedNodes().filter((node) => node.data("kind") !== "ghost");
-    visible.layout({
-      name: "cose",
-      animate: false,
-      fit: true,
-      padding: 48,
-      randomize: true,
-      nodeDimensionsIncludeLabels: true,
-      idealEdgeLength: 110,
-      nodeRepulsion: 9000,
-    }).run();
-  }
-  chosenId = id;
-  cy.getElementById(id).addClass("chosen");
-  showNodeDetail(id);
-  markTree(id);
-  setTrail([
-    { id: "", label: "Repository" },
-    { id, label: symbol.name },
-  ]);
-  setPlace(`Module · ${symbol.name}`);
-  note.textContent = `${symbol.name}: ${keep.size - 1} symbols`;
-  openInspector();
-  updateHistoryButtons();
-  scheduleMap();
-}
-
-function focusModule(id) {
-  if (cy === null) {
-    return;
-  }
-  const node = cy.getElementById(id);
-  const symbol = symbols.get(id);
-  if (node.empty() || !symbol) {
-    return;
-  }
-  clearLinks();
-  drawModuleEdges();
-  node.addClass("chosen");
-  chosenId = id;
-  showNodeDetail(id);
-  markTree(id);
-  setTrail([
-    { id: "", label: "Repository" },
-    { id, label: symbol.name },
-  ]);
-  setPlace(`Module · ${symbol.name}`);
-  openInspector();
-  updateHistoryButtons();
-  scheduleMap();
-}
-
-function exploreSymbol(id, record) {
-  matches.hidden = true;
-  if (cy === null) {
-    return;
-  }
-  const symbol = symbols.get(id);
-  if (!symbol) {
-    return;
-  }
-  if (symbol.kind === "module") {
-    focusModule(id);
-    return;
-  }
-  const mod = moduleOf(id);
-  if (mod && (level === "repository" || scopeId !== mod)) {
-    openModule(mod, record, false);
-    record = false;
-  }
-  if (record) {
-    pushHistory();
-  }
-  level = "symbol";
-  scopeId = mod;
-  const node = cy.getElementById(id);
-  if (node.empty()) {
-    return;
-  }
-  node.removeClass("out-of-view");
-  showLinks(node, false, true);
-  const keep = new Set([id]);
-  if (mod) {
-    keep.add(mod);
-  }
-  cy.edges().forEach((edge) => {
-    keep.add(edge.source().id());
-    keep.add(edge.target().id());
-  });
-  cy.nodes().forEach((item) => {
-    if (item.data("kind") === "ghost") {
-      return;
-    }
-    item.toggleClass("out-of-view", !keep.has(item.id()));
-  });
-  const pos = node.position();
-  cy.nodes().removeClass("dim hit");
-  const around = mappedNodes().filter((item) => item.id() !== id);
-  around.forEach((end, index) => {
-    const angle = (index / Math.max(around.length, 1)) * Math.PI * 2 - Math.PI / 2;
-    const ring = end.data("kind") === "module" ? 210 : 150 + (index % 3) * 36;
-    end.position({
-      x: pos.x + Math.cos(angle) * ring,
-      y: pos.y + Math.sin(angle) * ring * 0.78,
-    });
-  });
-  cy.fit(mappedNodes(), 88);
-  const crumbs = [{ id: "", label: "Repository" }];
-  if (mod) {
-    crumbs.push({ id: mod, label: symbols.get(mod).name });
-  }
-  const middle = [];
-  let cursor = parents.get(id);
-  while (cursor && cursor !== mod) {
-    const parent = symbols.get(cursor);
-    if (parent) {
-      middle.unshift({ id: cursor, label: parent.name });
-    }
-    cursor = parents.get(cursor);
-  }
-  crumbs.push(...middle, { id, label: displayName(symbol) });
-  setTrail(crumbs);
-  setPlace(`${symbol.kind} · ${displayName(symbol)}`);
-  openInspector();
-  updateHistoryButtons();
-}
-
-function revealOutside(anchor) {
-  const extras = [];
-  cy.edges().forEach((edge) => {
-    for (const end of [edge.source(), edge.target()]) {
-      if (end.data("kind") !== "ghost" && end.hasClass("out-of-view")) {
-        extras.push(end);
-      }
-    }
-  });
-  const pos = anchor.position();
-  extras.forEach((end, index) => {
-    end.removeClass("out-of-view");
-    const angle = (index / Math.max(extras.length, 1)) * Math.PI * 2;
-    end.position({
-      x: pos.x + Math.cos(angle) * 220,
-      y: pos.y + Math.sin(angle) * 150,
-    });
-  });
-}
-
-function drawModuleEdges() {
-  const counts = new Map();
-  for (const link of links) {
-    if ((link.kind !== "IMPORTS" && link.kind !== "CALLS") || !link.target || !accepts(link)) {
-      continue;
-    }
-    const from = moduleOf(link.source);
-    const to = moduleOf(link.target);
-    if (!from || !to || from === to) {
-      continue;
-    }
-    const key = `${from}\n${to}\n${link.kind}`;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  let index = 0;
-  cy.batch(() => {
-    for (const [key, count] of counts) {
-      const [from, to, kind] = key.split("\n");
-      cy.add({
-        data: {
-          id: `roll-${index}`,
-          source: from,
-          target: to,
-          kind,
-          state: "resolved",
-          caption: `${kind} ${count}`,
-          count,
-          bend: 0,
-        },
-      });
-      index += 1;
-    }
-  });
-  return index;
-}
-
-function layoutModules() {
-  const groups = new Map();
-  cy.nodes('[kind = "module"]').forEach((node) => {
-    const symbol = symbols.get(node.id());
-    const dir = packageOf(symbol && symbol.path ? symbol.path : "");
-    const list = groups.get(dir) ?? [];
-    list.push(node);
-    groups.set(dir, list);
-  });
-  const product = [...groups.keys()].filter((dir) => dir !== "tests").sort();
-  const order = [...product, ...groups.has("tests") ? ["tests"] : []];
-  let x = 80;
-  let rowY = 80;
-  let rowHeight = 0;
-  order.forEach((dir, index) => {
-    if (dir === "tests") {
-      x = 80;
-      rowY += rowHeight + 120;
-    } else if (index > 0 && index % 4 === 0) {
-      x = 80;
-      rowY += rowHeight + 80;
-      rowHeight = 0;
-    }
-    const list = groups.get(dir).sort((a, b) => String(a.data("label")).localeCompare(String(b.data("label"))));
-    list.forEach((node, item) => {
-      node.position({ x, y: rowY + item * 64 });
-    });
-    rowHeight = Math.max(rowHeight, list.length * 64);
-    x += 220;
-  });
-  const src = cy.nodes('[kind = "module"]').filter((node) => {
-    const symbol = symbols.get(node.id());
-    return symbol && symbol.path && symbol.path.startsWith("src/");
-  });
-  cy.fit(src.nonempty() ? src : mappedNodes(), 56);
-  if (cy.zoom() > 1) {
-    cy.zoom(1);
-  }
-}
-
-function packageOf(path) {
-  const parts = path.split("/").filter(Boolean);
-  if (parts[0] === "tests") {
-    return "tests";
-  }
-  if (parts[0] === "src" && parts.length >= 2) {
-    return parts.length > 3 ? parts.slice(0, 3).join("/") : parts.slice(0, 2).join("/");
-  }
-  return parts.length > 1 ? parts.slice(0, -1).join("/") : path || "(no path)";
-}
-
-function drawScopeEdges() {
-  const visible = new Set(mappedNodes().map((node) => node.id()));
-  const mine = links.filter((link) => visible.has(link.source) && link.target && visible.has(link.target) && accepts(link));
-  drawEdges(mine);
-}
-
-function showRollup(edge) {
-  const from = symbols.get(edge.data("source"));
-  const to = symbols.get(edge.data("target"));
-  const kind = edge.data("kind");
-  const count = edge.data("count");
-  fillDetail(kind, [
-    ["Recorded", `${count} ${kind} edges from ${from ? from.name : "?"} to ${to ? to.name : "?"}`],
-    ["What this line is", "A summary of recorded edges between two modules. It is not one relationship."],
-    ["From", from ? symbolLabel(from) : ""],
-    ["To", to ? symbolLabel(to) : ""],
-  ]);
-  containsEl.replaceChildren();
-  document.querySelector("#actions").replaceChildren();
-  openInspector();
-}
-
-function setTrail(crumbs) {
-  trail = crumbs;
-  paintTrail();
-}
-
-function paintTrail() {
-  const nav = document.querySelector("#trail");
-  nav.replaceChildren();
-  if (cy) {
-    cy.nodes().removeClass("on-path");
-  }
-  trail.forEach((crumb, index) => {
-    if (index > 0) {
-      const slash = document.createElement("span");
-      slash.textContent = "/";
-      nav.append(slash);
-    }
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = crumb.label;
-    button.classList.toggle("current", index === trail.length - 1);
-    button.addEventListener("click", () => goToCrumb(crumb.id));
-    nav.append(button);
-    if (crumb.id && cy) {
-      const node = cy.getElementById(crumb.id);
-      if (node.nonempty()) {
-        node.addClass("on-path");
-      }
-    }
-  });
-}
-
-function setPlace(text) {
-  document.querySelector("#place").textContent = text;
-}
-
-function goToCrumb(id) {
-  if (!id) {
-    enterOverview(true);
-    return;
-  }
-  const symbol = symbols.get(id);
-  if (!symbol) {
-    return;
-  }
-  if (symbol.kind === "module") {
-    openModule(id, true);
-  } else {
-    exploreSymbol(id, true);
-  }
-}
-
-function fillActions(node) {
-  const box = document.querySelector("#actions");
-  box.replaceChildren();
-  const add = (label, run) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = label;
-    button.addEventListener("click", run);
-    box.append(button);
-  };
-  const mod = moduleOf(node.id);
-  if (node.kind !== "module" && mod) {
-    add("Open containing module", () => openModule(mod, true));
-  }
-  if (links.some((link) => link.kind === "CALLS" && link.source === node.id && link.target)) {
-    add("Show callees", () => {
-      direction = "out";
-      focusKind = "CALLS";
-      document.querySelector("#direction").value = "out";
-      showFocus();
-      exploreSymbol(node.id, true);
-    });
-  }
-  if (links.some((link) => link.kind === "CALLS" && link.target === node.id)) {
-    add("Show callers", () => {
-      direction = "in";
-      focusKind = "CALLS";
-      document.querySelector("#direction").value = "in";
-      showFocus();
-      exploreSymbol(node.id, true);
-    });
-  }
-  if (links.some((link) => link.source === node.id || link.target === node.id)) {
-    add("Expand relationships", () => {
-      direction = "both";
-      focusKind = "";
-      document.querySelector("#direction").value = "both";
-      showFocus();
-      exploreSymbol(node.id, true);
-    });
-  }
-}
-
-function bookmarkKey() {
-  return `codegraph-bookmarks:${fileLabel}`;
-}
-
-function loadBookmarks() {
-  try {
-    const saved = JSON.parse(sessionStorage.getItem(bookmarkKey()) || "[]");
-    return Array.isArray(saved) ? saved : [];
-  } catch {
-    return [];
-  }
-}
-
-function renderBookmarks() {
-  const box = document.querySelector("#bookmarks");
-  box.replaceChildren();
-  for (const item of loadBookmarks()) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = item.label;
-    button.addEventListener("click", () => selectSymbol(item.id));
-    box.append(button);
-  }
-}
-
-function saveBookmark() {
-  if (!chosenId || !symbols.has(chosenId)) {
-    return;
-  }
-  const symbol = symbols.get(chosenId);
-  const items = loadBookmarks().filter((item) => item.id !== chosenId);
-  items.unshift({ id: chosenId, label: displayName(symbol) });
-  sessionStorage.setItem(bookmarkKey(), JSON.stringify(items.slice(0, 20)));
-  renderBookmarks();
-}
-
-function startJourney(kind) {
-  const body = document.querySelector("#journey-body");
-  body.replaceChildren();
-  const say = (text) => {
-    const paragraph = document.createElement("p");
-    paragraph.textContent = text;
-    body.append(paragraph);
-  };
-  const choice = (id, label, next) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = label;
-    button.addEventListener("click", () => {
-      selectSymbol(id);
-      if (next) {
-        startJourney(next);
-      }
-    });
-    body.append(button);
-  };
-  if (kind === "startup") {
-    const mains = [...symbols.values()].filter((node) => node.kind === "function" && node.name === "main");
-    if (mains.length === 0) {
-      say("This graph has no function named main, so there is no recorded startup function to follow.");
-      return;
-    }
-    const entry = mains[0];
-    selectSymbol(entry.id);
-    say(`Recorded start: ${entry.qualified_name}.`);
-    const steps = links.filter((link) => link.kind === "CALLS" && link.source === entry.id);
-    const resolved = steps.filter((link) => link.target);
-    const unresolved = steps.filter((link) => !link.target && link.detail);
-    if (resolved.length === 0) {
-      const names = unresolved.map((link) => link.detail).join(", ");
-      say(names
-        ? `main has no resolved call. It records unresolved names: ${names}. The functions below are in the same module. Opening one does not mean main calls it.`
-        : "main has no recorded call. The functions below are in the same module. Opening one does not mean main calls it.");
-    } else {
-      say("The next steps are functions main calls. This list is not an execution order.");
-      for (const link of resolved) {
-        const target = symbols.get(link.target);
-        choice(link.target, target ? displayName(target) : link.detail || "(unresolved)", "calls");
-      }
-    }
-    const mod = moduleOf(entry.id);
-    for (const id of descendantIds(mod)) {
-      const child = symbols.get(id);
-      if (child && child.kind === "function" && child.id !== entry.id) {
-        choice(id, child.name, "");
-      }
-    }
-    return;
-  }
-  if (!chosenId || !symbols.has(chosenId)) {
-    say("Select a component first. This journey follows the selection.");
-    return;
-  }
-  const node = symbols.get(chosenId);
-  if (kind === "calls") {
-    const steps = links.filter((link) => link.kind === "CALLS" && link.source === node.id && link.target);
-    if (steps.length === 0) {
-      say(`${displayName(node)} has no recorded outgoing call. This graph has no separate data-flow edges.`);
-      return;
-    }
-    say(`Recorded calls from ${displayName(node)}. This is not a data-flow trace.`);
-    for (const link of steps) {
-      const target = symbols.get(link.target);
-      choice(link.target, target ? displayName(target) : link.detail || "(unresolved)", "calls");
-    }
-    return;
-  }
-  if (kind === "dependents") {
-    const steps = links.filter((link) => (link.kind === "CALLS" || link.kind === "IMPORTS") && link.target === node.id);
-    if (steps.length === 0) {
-      say(`No recorded call or import points at ${displayName(node)}.`);
-      return;
-    }
-    say(`Components with a recorded call or import of ${displayName(node)}. This is structural, not a prediction of breakage.`);
-    for (const link of steps.slice(0, 16)) {
-      const source = symbols.get(link.source);
-      choice(link.source, source ? `${displayName(source)} (${link.kind})` : link.source, "dependents");
-    }
-    return;
-  }
-  if (kind === "module") {
-    const mod = node.kind === "module" ? node.id : moduleOf(node.id);
-    if (!mod) {
-      say("This symbol has no containing module in the graph.");
-      return;
-    }
-    openModule(mod, true);
-    say(`Opened ${symbols.get(mod).name}. The symbols below are recorded inside it.`);
-    for (const id of descendantIds(mod).slice(0, 16)) {
-      const child = symbols.get(id);
-      if (child && (child.kind === "class" || child.kind === "function")) {
-        choice(id, `${child.kind} ${displayName(child)}`, "");
-      }
-    }
-    return;
-  }
-  if (kind === "class") {
-    const classId = node.kind === "class" ? node.id : node.kind === "method" ? parents.get(node.id) : "";
-    const klass = symbols.get(classId);
-    if (!klass || klass.kind !== "class") {
-      say("Select a class or a method. This graph has no class for the current selection.");
-      return;
-    }
-    exploreSymbol(classId, true);
-    say(`Class ${displayName(klass)}. Bases, subclasses, and methods come from recorded edges.`);
-    for (const link of links.filter((item) => item.kind === "INHERITS" && item.source === classId && item.target)) {
-      const base = symbols.get(link.target);
-      choice(link.target, base ? `base ${displayName(base)}` : "base", "");
-    }
-    for (const id of descendantIds(classId)) {
-      const child = symbols.get(id);
-      if (child && child.kind === "method") {
-        choice(id, `method ${child.name}`, "");
-      }
-    }
-  }
-}
-
-
-function reveal(id) {
-  let cursor = id;
-  while (cursor) {
-    const node = cy.getElementById(cursor);
-    if (node.nonempty()) {
-      node.removeClass("concealed user-hidden");
-      const kind = node.data("kind");
-      const box = document.querySelector(`#nodes input[value="${kind}"]`);
-      if (box) {
-        box.checked = true;
-      }
-    }
-    cursor = parents.get(cursor);
-  }
-  updateHidden();
-}
-
-function applyNodeFilter() {
-  if (cy === null) {
-    return;
-  }
-  cy.nodes().forEach((node) => {
-    const kind = node.data("kind");
-    if (!KINDS.includes(kind)) {
-      return;
-    }
-    const box = document.querySelector(`#nodes input[value="${kind}"]`);
-    node.toggleClass("concealed", box ? !box.checked : false);
-  });
-  scheduleMap();
-}
-
-function paintMarks() {
-  if (cy === null) {
-    return;
-  }
-  cy.nodes().removeClass("marked");
-  if (!impactOn) {
-    return;
-  }
-  cy.nodes("[mark]").addClass("marked");
-}
-
-function openInspector() {
-  document.body.classList.add("inspector-open");
-  document.body.classList.remove("inspector-closed");
-  document.querySelector("#toggle-inspector").setAttribute("aria-pressed", "true");
-}
-
-function applyImpact() {
-  if (cy === null) {
-    return;
-  }
-  cy.nodes().removeClass("impact-quiet");
-  if (!impactOn) {
-    return;
-  }
-  const keep = new Set();
-  for (const node of symbols.values()) {
-    if (!node.mark) {
-      continue;
-    }
-    keep.add(node.id);
-    let parent = parents.get(node.id);
-    while (parent) {
-      keep.add(parent);
-      parent = parents.get(parent);
-    }
-  }
-  if (keep.size === 0) {
-    return;
-  }
-  cy.nodes().forEach((node) => {
-    if (node.data("kind") === "ghost") {
-      return;
-    }
-    if (!keep.has(node.id())) {
-      node.addClass("impact-quiet");
-    }
-  });
-}
-
-function fillImpact() {
-  const counts = { changed: 0, direct: 0, transitive: 0, uncertain: 0 };
-  for (const node of symbols.values()) {
-    if (counts[node.mark] !== undefined) {
-      counts[node.mark] += 1;
-    }
-  }
-  const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
-  impactEl.replaceChildren();
-  if (total === 0) {
-    impactEl.hidden = true;
-    return;
-  }
-  const lead = document.createElement("p");
-  lead.textContent = "Marks come from this file. A connection is structural. It does not mean the code is broken.";
-  impactEl.append(lead);
-  for (const mark of MARKS) {
-    const line = document.createElement("p");
-    const word = document.createElement("strong");
-    word.textContent = mark;
-    line.append(word, ` ${counts[mark]}`);
-    impactEl.append(line);
-  }
-  impactEl.hidden = false;
-}
-
-function buildTree() {
-  const children = new Map();
-  for (const node of symbols.values()) {
-    const parent = parents.get(node.id) ?? "";
-    const list = children.get(parent) ?? [];
-    list.push(node);
-    children.set(parent, list);
-  }
-  for (const list of children.values()) {
-    list.sort((a, b) => (a.start_line ?? 0) - (b.start_line ?? 0) || a.name.localeCompare(b.name));
-  }
-  const root = document.querySelector("#tree");
-  root.replaceChildren();
-  const walk = (id, level) => {
-    for (const node of children.get(id) ?? []) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = `tree-item kind-${node.kind}`;
-      button.style.paddingLeft = `${8 + level * 14}px`;
-      button.dataset.id = node.id;
-      button.textContent = displayName(node);
-      if (node.mark) {
-        const mark = document.createElement("span");
-        mark.className = "tree-mark";
-        mark.textContent = node.mark;
-        button.append(mark);
-      }
-      button.addEventListener("click", () => selectSymbol(node.id));
-      root.append(button);
-      walk(node.id, level + 1);
-    }
-  };
-  walk("", 0);
-}
-
-function markTree(id) {
-  document.querySelectorAll(".tree-item").forEach((button) => {
-    button.classList.toggle("current", button.dataset.id === id);
-  });
-  const current = document.querySelector(`.tree-item[data-id="${CSS.escape(id)}"]`);
-  if (current) {
-    current.scrollIntoView({ block: "nearest" });
-  }
-}
 
 function applySearch(query) {
-  if (cy === null) {
-    return;
-  }
-  const text = query.trim().toLowerCase();
-  cy.nodes().removeClass("dim hit");
   matches.replaceChildren();
   searchHits = [];
   searchIndex = -1;
-  if (text === "") {
+  const text = query.trim().toLowerCase();
+  if (!tree || text === "") {
     matches.hidden = true;
     return;
   }
-  searchHits = [...symbols.values()]
-    .filter((node) => node.name.toLowerCase().includes(text) || node.qualified_name.toLowerCase().includes(text))
-    .sort((a, b) => symbolLabel(a).localeCompare(symbolLabel(b)) || a.id.localeCompare(b.id));
-  const hitIds = new Set(searchHits.map((node) => node.id));
-  const keep = new Set(hitIds);
-  for (const id of hitIds) {
-    let parent = parents.get(id);
-    while (parent) {
-      keep.add(parent);
-      parent = parents.get(parent);
+  for (const item of tree.values()) {
+    if (item.id === "") {
+      continue;
+    }
+    const name = item.name.toLowerCase();
+    const qualified = (item.symbol && item.symbol.qualified_name.toLowerCase()) || item.path.toLowerCase();
+    let score = -1;
+    if (name === text) {
+      score = 0;
+    } else if (name.startsWith(text)) {
+      score = 1;
+    } else if (name.includes(text)) {
+      score = 2;
+    } else if (qualified.includes(text)) {
+      score = 3;
+    }
+    if (score >= 0) {
+      searchHits.push({ id: item.id, score, item });
     }
   }
-  cy.nodes().forEach((node) => {
-    if (node.data("kind") === "ghost") {
-      return;
-    }
-    if (hitIds.has(node.id())) {
-      node.addClass("hit");
-    } else if (!keep.has(node.id())) {
-      node.addClass("dim");
-    }
-  });
-  const shown = searchHits.slice(0, 12);
-  for (const node of shown) {
-    const item = document.createElement("li");
+  searchHits.sort((a, b) => a.score - b.score || a.item.name.length - b.item.name.length || a.item.name.localeCompare(b.item.name));
+  for (const hit of searchHits.slice(0, 12)) {
+    const li = document.createElement("li");
     const button = document.createElement("button");
     button.type = "button";
-    const mark = node.mark ? `, ${node.mark}` : "";
-    button.setAttribute("aria-label", `${symbolLabel(node)}, ${node.path}${mark}`);
+    const dot = document.createElement("i");
+    dot.className = "dot";
+    dot.style.background = COLOR[hit.item.kind];
     const name = document.createElement("span");
-    name.textContent = `${displayName(node)} · ${node.kind}`;
+    name.className = "name";
+    name.textContent = `${hit.item.name}`;
     const path = document.createElement("span");
     path.className = "path";
-    path.textContent = node.path || node.qualified_name;
-    button.append(name, path);
-    if (node.mark) {
+    path.textContent = `${hit.item.kind} in ${hit.item.path || "the repository"}`;
+    button.append(dot, name, path);
+    const mark = hit.item.symbol && hit.item.symbol.mark;
+    if (mark) {
       const badge = document.createElement("span");
       badge.className = "mark";
-      badge.textContent = node.mark;
+      badge.style.color = COLOR[mark];
+      badge.textContent = mark;
       button.append(badge);
     }
-    button.addEventListener("click", () => selectSymbol(node.id));
-    item.append(button);
-    matches.append(item);
+    button.addEventListener("click", () => pickHit(hit.id));
+    li.append(button);
+    matches.append(li);
   }
-  const status = document.createElement("li");
-  status.textContent = searchHits.length === 0 ? "No matching name" : shown.length < searchHits.length ? `${shown.length} of ${searchHits.length}` : "";
-  if (status.textContent) {
+  if (searchHits.length === 0 || searchHits.length > 12) {
+    const status = document.createElement("li");
+    status.textContent = searchHits.length === 0 ? "No symbol has that name." : `12 of ${searchHits.length}. Keep typing to narrow.`;
     matches.append(status);
   }
   matches.hidden = false;
@@ -1774,478 +2869,283 @@ function moveSearch(step) {
   if (searchHits.length === 0) {
     return;
   }
-  searchIndex = Math.max(0, Math.min(searchHits.length - 1, searchIndex + step));
   const buttons = matches.querySelectorAll("button");
+  searchIndex = clamp(searchIndex + step, 0, buttons.length - 1);
   buttons.forEach((button, index) => button.classList.toggle("active", index === searchIndex));
   buttons[searchIndex]?.scrollIntoView({ block: "nearest" });
 }
 
-function accepts(link) {
-  const kind = document.querySelector(`#filters input[name="kind"][value="${link.kind}"]`);
-  const state = document.querySelector(`#filters input[name="state"][value="${link.state}"]`);
-  return Boolean(kind && kind.checked && state && state.checked);
+function pickHit(id) {
+  matches.hidden = true;
+  search.blur();
+  focusOn(id);
 }
 
-function showNodeDetail(id) {
-  const node = symbols.get(id);
-  if (!node) {
-    clearDetail();
+/* ---------- Controls ---------- */
+
+$("#filters").addEventListener("change", applyFilters);
+$("#states").addEventListener("change", applyFilters);
+$("#direction").addEventListener("change", (event) => {
+  direction = event.target.value;
+  refreshFocus();
+});
+$("#depth").addEventListener("change", (event) => {
+  depth = Number(event.target.value);
+  refreshFocus();
+});
+$("#toggle-lens").addEventListener("click", () => {
+  const phone = window.matchMedia("(max-width: 900px)").matches;
+  const open = phone ? document.body.classList.toggle("lens-open") : !document.body.classList.toggle("lens-closed");
+  $("#toggle-lens").setAttribute("aria-pressed", String(open));
+});
+$("#close-inspector").addEventListener("click", () => {
+  selected = "";
+  pickedEdge = null;
+  refreshFocus();
+  hideInspector();
+});
+$("#zoom-in").addEventListener("click", () => zoomBy(1.3));
+$("#zoom-out").addEventListener("click", () => zoomBy(1 / 1.3));
+$("#fit").addEventListener("click", fitAll);
+$("#expand-all").addEventListener("click", expandLevel);
+$("#collapse-all").addEventListener("click", collapseAll);
+$("#shake").addEventListener("click", () => {
+  for (const body of bodies.values()) {
+    body.pinned = false;
+    body.vx += (Math.random() - 0.5) * 14;
+    body.vy += (Math.random() - 0.5) * 14;
+  }
+  heat = 1;
+});
+$("#motion").addEventListener("click", toggleMotion);
+$("#wave-replay").addEventListener("click", () => {
+  if (impact) {
+    startImpact({ origin: impact.origin, changed: impact.changed, hits: impact.hits, recorded: impact.recorded });
+  }
+});
+$("#wave-open").addEventListener("click", openAffected);
+$("#wave-clear").addEventListener("click", clearImpact);
+document.addEventListener("click", (event) => {
+  if (!menu.hidden && !menu.contains(event.target)) {
+    menu.hidden = true;
+  }
+  if (!matches.hidden && !event.target.closest(".search")) {
+    matches.hidden = true;
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement;
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    search.focus();
+    search.select();
     return;
   }
-  const rows = [
-    ["Recorded", roleSentence(node)],
-    ["Mark", node.mark],
-    ["Kind", node.kind],
-    ["Qualified name", node.qualified_name],
-    ["File", node.path],
-    ["Lines", lineSpan(node)],
-  ];
-  const mod = moduleOf(node.id);
-  if (mod && mod !== node.id) {
-    rows.splice(4, 0, ["Module", symbols.get(mod).name]);
-  }
-  const callers = links.filter((link) => link.kind === "CALLS" && link.target === id).length;
-  const callees = links.filter((link) => link.kind === "CALLS" && link.source === id).length;
-  if (callers) {
-    rows.push(["Callers", String(callers)]);
-  }
-  if (callees) {
-    rows.push(["Callees", String(callees)]);
-  }
-  const imports = links.filter((link) => link.kind === "IMPORTS" && link.source === id).length;
-  const importedBy = links.filter((link) => link.kind === "IMPORTS" && link.target === id).length;
-  if (imports) {
-    rows.push(["Imports", String(imports)]);
-  }
-  if (importedBy) {
-    rows.push(["Imported by", String(importedBy)]);
-  }
-  const bases = links.filter((link) => link.kind === "INHERITS" && link.source === id).length;
-  const subclasses = links.filter((link) => link.kind === "INHERITS" && link.target === id).length;
-  if (bases) {
-    rows.push(["Bases", String(bases)]);
-  }
-  if (subclasses) {
-    rows.push(["Subclasses", String(subclasses)]);
-  }
-  if (node.kind === "module") {
-    const imported = new Set();
-    for (const link of links) {
-      if (link.kind === "IMPORTS" && moduleOf(link.source) === node.id && !link.target && link.detail) {
-        imported.add(link.detail);
-      }
-    }
-    if (imported.size > 0) {
-      const names = [...imported].sort();
-      rows.push(["Unresolved import names", names.slice(0, 14).join(", ")]);
-    }
-  }
-  fillDetail(displayName(node), rows);
-  const sourceNote = document.querySelector("#source-note");
-  sourceNote.hidden = false;
-  sourceNote.textContent = node.path
-    ? `Source text is not in this graph file. The recorded location is ${node.path}${lineSpan(node) ? `, lines ${lineSpan(node)}` : ""}.`
-    : "This graph file has no file path for this symbol.";
-  fillActions(node);
-  containsEl.replaceChildren();
-  const children = [...parents.entries()].filter(([, parent]) => parent === id).map(([child]) => symbols.get(child)).filter(Boolean);
-  children.sort((a, b) => (a.start_line ?? 0) - (b.start_line ?? 0) || a.name.localeCompare(b.name));
-  for (const child of children) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = `${child.kind} ${displayName(child)}`;
-    button.addEventListener("click", () => selectSymbol(child.id));
-    containsEl.append(button);
-  }
-}
-
-function showEdgeDetail(id) {
-  const link = links.find((item) => item.id === id);
-  if (!link) {
-    return;
-  }
-  markLink(id);
-  const source = symbols.get(link.source);
-  const target = link.target ? symbols.get(link.target) : null;
-  const verb = link.kind === "CALLS" ? "calls" : link.kind === "IMPORTS" ? "imports" : link.kind === "INHERITS" ? "inherits from" : "connects to";
-  const fromName = source ? displayName(source) : link.source;
-  const toName = target ? displayName(target) : link.detail || "(unresolved)";
-  const rows = [
-    ["Recorded", `${fromName} ${verb} ${toName}`],
-    ["Kind", link.kind],
-    ["State", link.state],
-    ["From", source ? symbolLabel(source) : link.source],
-    ["To", target ? symbolLabel(target) : link.detail || "(unresolved)"],
-    ["File", link.evidence.path],
-    ["Line", link.evidence.line === null ? "" : String(link.evidence.line)],
-    ["Method", link.evidence.method],
-    ["Detail", link.evidence.detail],
-  ];
-  fillDetail(link.kind, rows);
-  containsEl.replaceChildren();
-  fillEdgeList(collect(chosenId || link.source));
-}
-
-function markLink(id) {
-  pickedLink = id;
-  if (cy === null) {
-    return;
-  }
-  cy.edges().removeClass("picked");
-  const edge = cy.getElementById(`link-${id}`);
-  if (edge.nonempty()) {
-    edge.addClass("picked");
-  }
-  document.querySelectorAll("#edge-list button").forEach((button) => {
-    button.classList.toggle("picked", button.dataset.link === id);
-  });
-}
-
-function edgeEnd(link) {
-  const nameOf = (id) => (id ? symbolLabel(symbols.get(id)) || id : link.detail || "(unresolved)");
-  if (link.source === chosenId) {
-    return nameOf(link.target);
-  }
-  if (link.target === chosenId) {
-    return nameOf(link.source);
-  }
-  return `${nameOf(link.source)} → ${nameOf(link.target)}`;
-}
-
-function fillEdgeList(visible) {
-  const list = document.querySelector("#edge-list");
-  list.replaceChildren();
-  if (!visible || visible.length === 0) {
-    return;
-  }
-  const heading = document.createElement("h3");
-  heading.textContent = "Neighborhood";
-  list.append(heading);
-  for (const link of visible) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.dataset.link = link.id;
-    button.dataset.kind = link.kind;
-    button.dataset.state = link.state;
-    const swatch = document.createElement("i");
-    const meta = document.createElement("span");
-    meta.className = "meta";
-    meta.textContent = `${link.kind} ${link.state}`;
-    const dest = document.createElement("span");
-    dest.className = "dest";
-    dest.textContent = edgeEnd(link);
-    button.append(swatch, meta, dest);
-    button.classList.toggle("picked", link.id === pickedLink);
-    button.addEventListener("click", () => showEdgeDetail(link.id));
-    list.append(button);
-  }
-}
-
-function clearDetail() {
-  fillDetail("Select a symbol or an edge.", []);
-  containsEl.replaceChildren();
-  document.querySelector("#edge-list").replaceChildren();
-  document.querySelector("#actions").replaceChildren();
-  document.querySelector("#source-note").hidden = true;
-}
-
-function fillDetail(title, rows) {
-  detailTitle.textContent = title;
-  detailTitle.classList.toggle("prompt", rows.length === 0);
-  detailFields.replaceChildren();
-  for (const [term, value] of rows) {
-    if (value === "") {
-      continue;
-    }
-    const label = document.createElement("dt");
-    label.textContent = term;
-    const item = document.createElement("dd");
-    item.textContent = value;
-    detailFields.append(label, item);
-  }
-}
-
-function openMenu(node, event) {
-  const id = node.id();
-  const symbol = symbols.get(id);
-  menu.replaceChildren();
-  const add = (label, action) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = label;
-    button.addEventListener("click", () => {
+  if (event.key === "Escape") {
+    if (!menu.hidden) {
       menu.hidden = true;
-      action();
-    });
-    menu.append(button);
-  };
-  const count = (kind, inbound) =>
-    links.filter((link) => link.kind === kind && (inbound ? link.target === id : link.source === id)).length;
-  if (count("CALLS", true)) {
-    add("Callers", () => focus(id, "in", "CALLS"));
-  }
-  if (count("CALLS", false)) {
-    add("Callees", () => focus(id, "out", "CALLS"));
-  }
-  if (count("IMPORTS", false)) {
-    add("Imports", () => focus(id, "out", "IMPORTS"));
-  }
-  if (count("IMPORTS", true)) {
-    add("Importers", () => focus(id, "in", "IMPORTS"));
-  }
-  if (count("INHERITS", false)) {
-    add("Bases", () => focus(id, "out", "INHERITS"));
-  }
-  if (count("INHERITS", true)) {
-    add("Subclasses", () => focus(id, "in", "INHERITS"));
-  }
-  if (symbol && parents.get(id)) {
-    add("Parent", () => selectSymbol(parents.get(id)));
-  }
-  add("Center", () => {
-    chosenId = id;
-    node.addClass("chosen");
-    centerSelection();
-  });
-  add(node.locked() ? "Unpin" : "Pin", () => {
-    if (node.locked()) {
-      node.unlock();
-      node.removeClass("pinned");
-    } else {
-      node.lock();
-      node.addClass("pinned");
-    }
-  });
-  add("Hide", () => {
-    node.addClass("user-hidden");
-    if (chosenId === id) {
-      clearSelection();
-    }
-    updateHidden();
-    scheduleMap();
-  });
-  const x = Math.min(event.clientX, window.innerWidth - 180);
-  const y = Math.min(event.clientY, window.innerHeight - 240);
-  menu.style.left = `${x}px`;
-  menu.style.top = `${y}px`;
-  menu.hidden = false;
-}
-
-function focus(id, nextDirection, kind) {
-  direction = nextDirection;
-  depth = 1;
-  focusKind = kind;
-  document.querySelector("#direction").value = nextDirection;
-  document.querySelector("#depth").value = "1";
-  showFocus();
-  const node = cy.getElementById(id);
-  if (node.nonempty()) {
-    showLinks(node, false);
-  }
-}
-
-function showFocus() {
-  focusKindEl.hidden = focusKind === "";
-  clearFocus.hidden = focusKind === "";
-  focusKindEl.textContent = focusKind ? `Showing ${focusKind}` : "";
-}
-
-function showTooltip(node) {
-  if (node.data("kind") === "ghost") {
-    tooltip.textContent = node.data("label");
-  } else {
-    const symbol = symbols.get(node.id());
-    if (!symbol) {
-      tooltip.hidden = true;
       return;
     }
-    const bits = [displayName(symbol), symbol.kind, symbol.path].filter(Boolean);
-    if (symbol.mark) {
-      bits.push(symbol.mark);
+    if (typing) {
+      return;
     }
-    tooltip.textContent = bits.join(" · ");
-  }
-  const pos = node.renderedPosition();
-  const rect = stage.getBoundingClientRect();
-  tooltip.hidden = false;
-  tooltip.style.left = `${Math.min(rect.left + pos.x + 12, window.innerWidth - 280)}px`;
-  tooltip.style.top = `${Math.max(8, rect.top + pos.y - 36)}px`;
-}
-
-function centerSelection() {
-  if (cy === null) {
+    if (selected || pickedEdge) {
+      clearSelection();
+    } else if (impact) {
+      clearImpact();
+    }
     return;
   }
-  if (chosenId) {
-    const node = cy.getElementById(chosenId);
-    if (node.nonempty()) {
-      cy.fit(node.union(node.ancestors()).union(node.descendants()), 72);
-      scheduleMap();
-      return;
-    }
+  if (typing || !tree || event.metaKey || event.ctrlKey || event.altKey) {
+    return;
   }
-  cy.fit(undefined, 48);
-  scheduleMap();
-}
+  const key = event.key;
+  if (key === "/") {
+    event.preventDefault();
+    search.focus();
+  } else if (key === "f" || key === "F") {
+    fitAll();
+  } else if (key === "+" || key === "=") {
+    zoomBy(1.3);
+  } else if (key === "-" || key === "_") {
+    zoomBy(1 / 1.3);
+  } else if (key === "e" || key === "E") {
+    if (selected && canExpand(selected) && !expanded.has(selected)) {
+      expand(selected);
+    } else {
+      expandLevel();
+    }
+  } else if (key === "c" || key === "C") {
+    const parent = selected && tree.get(selected)?.parent;
+    if (selected && expanded.has(selected)) {
+      collapse(selected);
+    } else if (parent) {
+      collapse(parent);
+    } else {
+      collapseAll();
+    }
+  } else if (key === "i" || key === "I") {
+    if (selected) {
+      simulate(selected);
+    }
+  } else if (key === " " && event.target === document.body) {
+    event.preventDefault();
+    toggleMotion();
+  }
+});
 
 function zoomBy(factor) {
-  if (cy === null) {
-    return;
-  }
-  cy.zoom(cy.zoom() * factor);
-  scheduleMap();
+  cam.tk = clamp(cam.tk * factor, 0.04, 4);
+  cam.fit = null;
 }
 
-function updateHidden() {
-  const button = document.querySelector("#show-hidden");
-  const count = cy ? cy.nodes(".user-hidden").length : 0;
-  button.disabled = count === 0;
-  button.textContent = count === 0 ? "Show hidden" : `Show hidden (${count})`;
+function toggleMotion() {
+  motionOn = !motionOn;
+  $("#motion").setAttribute("aria-pressed", String(motionOn));
 }
 
-function setGraphControls(enabled) {
-  document.querySelectorAll("[data-needs-graph]").forEach((control) => {
-    control.disabled = !enabled;
-  });
-  if (enabled) {
-    updateHidden();
+function applyFilters() {
+  filters = {
+    kinds: new Set([...document.querySelectorAll('input[name="kind"]:checked')].map((input) => input.value)),
+    states: new Set([...document.querySelectorAll('input[name="state"]:checked')].map((input) => input.value)),
+  };
+  if (!tree) {
+    return;
+  }
+  rebuildEdges();
+  if (impact && !impact.recorded) {
+    const hits = computeImpact(impact.changed);
+    impact = { ...impact, hits, lit: new Set(), start: now() };
+    paintWave();
+  }
+  if (impact) {
+    mapImpact();
+  }
+  refreshFocus();
+  heat = Math.max(heat, 0.4);
+  if (selected) {
+    showDetail(selected);
+  } else if (pickedEdge) {
+    showEdge(pickedEdge);
   }
 }
 
-function resizeGraph() {
-  if (cy === null) {
-    return;
-  }
-  window.setTimeout(() => {
-    cy.resize();
-    scheduleMap();
-  }, 200);
+reduceMotion.addEventListener("change", () => {
+  motionOn = !reduceMotion.matches;
+  $("#motion").setAttribute("aria-pressed", String(motionOn));
+});
+$("#motion").setAttribute("aria-pressed", String(motionOn));
+
+/* ---------- Helpers ---------- */
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  vignette = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.75);
+  vignette.addColorStop(0, "rgba(14, 23, 38, 0)");
+  vignette.addColorStop(1, "rgba(6, 11, 20, 0.55)");
 }
 
-function scheduleMap() {
-  cancelAnimationFrame(mapFrame);
-  mapFrame = requestAnimationFrame(drawMinimap);
+function ripple(x, y, color, from, to, dur) {
+  if (!motionOn) {
+    return;
+  }
+  effects.push({ x, y, color, from, to, t0: now(), dur, width: 1.8 });
 }
 
-function drawMinimap() {
-  if (cy === null || minimap.hidden) {
-    return;
-  }
-  const ctx = minimap.getContext("2d");
-  const width = minimap.width;
-  const height = minimap.height;
-  ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = "#181e27";
-  ctx.fillRect(0, 0, width, height);
-  const nodes = cy.nodes().filter((node) => node.visible() && node.data("kind") !== "ghost");
-  if (nodes.empty()) {
-    minimapBB = null;
-    return;
-  }
-  let x1 = Infinity;
-  let y1 = Infinity;
-  let x2 = -Infinity;
-  let y2 = -Infinity;
-  nodes.forEach((node) => {
-    const box = node.boundingBox();
-    x1 = Math.min(x1, box.x1);
-    y1 = Math.min(y1, box.y1);
-    x2 = Math.max(x2, box.x2);
-    y2 = Math.max(y2, box.y2);
-  });
-  x1 -= 20;
-  y1 -= 20;
-  x2 += 20;
-  y2 += 20;
-  const graphWidth = Math.max(1, x2 - x1);
-  const graphHeight = Math.max(1, y2 - y1);
-  minimapBB = { x1, y1, w: graphWidth, h: graphHeight };
-  const colors = { module: "#c4b5fd", class: "#5eead4", function: "#86efac", method: "#fbbf24" };
-  nodes.forEach((node) => {
-    const box = node.boundingBox();
-    ctx.fillStyle = colors[node.data("kind")] || "#93a6b4";
-    ctx.fillRect(((box.x1 - x1) / graphWidth) * width, ((box.y1 - y1) / graphHeight) * height, Math.max(2, (box.w / graphWidth) * width), Math.max(2, (box.h / graphHeight) * height));
-  });
-  const extent = cy.extent();
-  ctx.strokeStyle = "#e7eef2";
-  ctx.lineWidth = 1;
-  ctx.strokeRect(((extent.x1 - x1) / graphWidth) * width, ((extent.y1 - y1) / graphHeight) * height, (extent.w / graphWidth) * width, (extent.h / graphHeight) * height);
+function announce(text) {
+  live.textContent = text;
 }
 
-function refreshChosen() {
-  if (cy === null) {
-    return;
+function clamp(value, low, high) {
+  return Math.max(low, Math.min(high, value));
+}
+
+function easeInOut(p) {
+  const t = clamp(p, 0, 1);
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function rgb(hex) {
+  let value = rgbCache.get(hex);
+  if (!value) {
+    const n = parseInt(hex.slice(1), 16);
+    value = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    rgbCache.set(hex, value);
   }
-  if (level === "repository") {
-    const keep = chosenId;
-    clearLinks();
-    drawModuleEdges();
-    if (keep && cy.getElementById(keep).nonempty()) {
-      chosenId = keep;
-      cy.getElementById(keep).addClass("chosen");
-    }
-    scheduleMap();
-    return;
+  return value;
+}
+
+function tint(hex, alpha) {
+  const [r, g, b] = rgb(hex);
+  return `rgba(${r}, ${g}, ${b}, ${clamp(alpha, 0, 1).toFixed(3)})`;
+}
+
+function mix(base, top, amount) {
+  const a = rgb(base);
+  const b = rgb(top);
+  const t = clamp(amount, 0, 1);
+  return `rgb(${Math.round(a[0] + (b[0] - a[0]) * t)}, ${Math.round(a[1] + (b[1] - a[1]) * t)}, ${Math.round(a[2] + (b[2] - a[2]) * t)})`;
+}
+
+function measure(text, font) {
+  const key = `${font}|${text}`;
+  let width = widths.get(key);
+  if (width === undefined) {
+    ctx.font = font;
+    width = ctx.measureText(text).width;
+    widths.set(key, width);
   }
-  if (chosenId === "") {
-    clearLinks();
-    drawScopeEdges();
-    scheduleMap();
-    return;
-  }
-  const node = cy.getElementById(chosenId);
-  if (node.nonempty()) {
-    showLinks(node, true, true);
-  }
+  return width;
+}
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
 }
 
 function displayName(node) {
-  return node.is_async ? `${node.name} async` : node.name;
-}
-
-function symbolLabel(node) {
-  if (!node) {
-    return "";
-  }
-  return node.qualified_name || node.name;
-}
-
-function nodeLabel(node) {
-  const name = displayName(node);
-  return node.mark ? `${name}\n${node.mark}` : name;
+  return node.is_async ? `${node.name} (async)` : node.name;
 }
 
 function showRequest(request) {
-  requestEl.replaceChildren();
+  const box = $("#request");
+  box.replaceChildren();
   if (!request) {
-    requestEl.hidden = true;
+    box.hidden = true;
     return;
   }
   if (request.number !== null) {
     const number = document.createElement("span");
-    number.id = "request-number";
     number.textContent = `#${request.number}`;
-    requestEl.append(number);
+    box.append(number);
   }
   if (request.repository) {
     const repository = document.createElement("span");
-    repository.id = "request-repo";
     repository.textContent = request.repository;
-    requestEl.append(repository);
+    box.append(repository);
   }
   if (request.url) {
     const href = httpUrl(request.url);
     const link = document.createElement(href ? "a" : "span");
-    link.id = "request-link";
-    link.textContent = request.url;
+    link.textContent = href ? "Open pull request" : request.url;
     if (href) {
       link.href = href;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
     }
-    requestEl.append(link);
+    box.append(link);
   }
-  requestEl.hidden = requestEl.childElementCount === 0;
+  box.hidden = box.childElementCount === 0;
 }
 
 function httpUrl(value) {
@@ -2262,6 +3162,8 @@ function httpUrl(value) {
   }
   return "";
 }
+
+/* ---------- Reading the file ---------- */
 
 function readRequest(payload) {
   const block = payload.pull_request;
@@ -2289,18 +3191,17 @@ function lineSpan(node) {
   if (node.start_line === null) {
     return "";
   }
-  const start = node.start_col === null ? String(node.start_line) : `${node.start_line}:${node.start_col}`;
-  if (node.end_line === null) {
+  const start = String(node.start_line);
+  if (node.end_line === null || node.end_line === node.start_line) {
     return start;
   }
-  const end = node.end_col === null ? String(node.end_line) : `${node.end_line}:${node.end_col}`;
-  return start === end ? start : `${start}–${end}`;
+  return `${start}–${node.end_line}`;
 }
 
-function dependencyLinks(nodes, edges) {
+function dependencyLinks(nodes, rawEdges) {
   const ids = new Set(nodes.map((node) => node.id));
   const found = [];
-  for (const edge of edges) {
+  for (const edge of rawEdges) {
     if (edge === null || typeof edge !== "object" || !LINK_KINDS.includes(edge.kind)) {
       continue;
     }
@@ -2398,19 +3299,18 @@ function readGraph(payload) {
       qualified_name: typeof item.qualified_name === "string" ? item.qualified_name : "",
       path: typeof item.path === "string" ? item.path : "",
       start_line: Number.isInteger(item.start_line) ? item.start_line : null,
-      start_col: Number.isInteger(item.start_col) ? item.start_col : null,
       end_line: Number.isInteger(item.end_line) ? item.end_line : null,
-      end_col: Number.isInteger(item.end_col) ? item.end_col : null,
       mark: readMark(item.mark),
     });
   }
   return { nodes, edges: payload.edges, request: readRequest(payload) };
 }
 
-function parentsOf(nodes, edges) {
+/* CONTAINS edges give each symbol one parent. A cycle is dropped. */
+function parentsOf(nodes, rawEdges) {
   const ids = new Set(nodes.map((node) => node.id));
   const parent = new Map();
-  for (const edge of edges) {
+  for (const edge of rawEdges) {
     if (edge === null || typeof edge !== "object" || edge.kind !== "CONTAINS") {
       continue;
     }
@@ -2427,69 +3327,14 @@ function parentsOf(nodes, edges) {
   for (const [child, source] of [...parent]) {
     const seen = new Set([child]);
     let cursor = source;
-    let cycle = false;
     while (cursor) {
       if (seen.has(cursor)) {
-        cycle = true;
+        parent.delete(child);
         break;
       }
       seen.add(cursor);
       cursor = parent.get(cursor);
     }
-    if (cycle) {
-      parent.delete(child);
-    }
   }
   return parent;
 }
-
-function ordered(nodes, parent) {
-  const children = new Map();
-  for (const node of nodes) {
-    const container = parent.get(node.id) ?? "";
-    const list = children.get(container) ?? [];
-    list.push(node);
-    children.set(container, list);
-  }
-  for (const list of children.values()) {
-    list.sort((a, b) => (a.start_line ?? 0) - (b.start_line ?? 0) || a.name.localeCompare(b.name));
-  }
-  const out = [];
-  const walk = (id) => {
-    for (const node of children.get(id) ?? []) {
-      out.push(node);
-      walk(node.id);
-    }
-  };
-  walk("");
-  return out;
-}
-
-if (window.matchMedia("(max-width: 800px)").matches) {
-  document.querySelector("#toggle-explorer").setAttribute("aria-pressed", "false");
-}
-if (window.matchMedia("(max-width: 1100px)").matches) {
-  document.querySelector("#toggle-inspector").setAttribute("aria-pressed", "false");
-}
-
-document.querySelector("#back").addEventListener("click", () => {
-  if (past.length === 0) {
-    return;
-  }
-  future.push(snapshot());
-  applySnap(past.pop());
-});
-document.querySelector("#forward").addEventListener("click", () => {
-  if (future.length === 0) {
-    return;
-  }
-  past.push(snapshot());
-  applySnap(future.pop());
-});
-document.querySelector("#bookmark").addEventListener("click", saveBookmark);
-document.querySelector("#journey").addEventListener("click", (event) => {
-  const kind = event.target.closest("button")?.dataset.journey;
-  if (kind) {
-    startJourney(kind);
-  }
-});

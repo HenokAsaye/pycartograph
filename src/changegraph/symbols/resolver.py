@@ -20,14 +20,19 @@ class SymbolIndex:
         ordered: list[Definition] = []
         named: dict[str, list[Definition]] = {}
         placed: dict[tuple[str, str, int, int], Definition] = {}
+        members: dict[tuple[str, str], list[Definition]] = {}
         for extract in extracts:
             for definition in extract.definitions:
                 ordered.append(definition)
                 named.setdefault(definition.qualified_name, []).append(definition)
                 placed.setdefault(_place(definition), definition)
+                if definition.parent is not None:
+                    key = (definition.parent, definition.name)
+                    members.setdefault(key, []).append(definition)
         self._ordered = tuple(ordered)
         self._named = {name: tuple(items) for name, items in named.items()}
         self._placed = placed
+        self._members = {key: tuple(items) for key, items in members.items()}
 
     def definitions(self) -> tuple[Definition, ...]:
         return self._ordered
@@ -38,6 +43,11 @@ class SymbolIndex:
     def at(self, ref: SymbolRef) -> Definition | None:
         key = (ref.path, ref.qualified_name, ref.start_line, ref.start_col)
         return self._placed.get(key)
+
+    def members(self, parent_qualified_name: str, name: str) -> tuple[Definition, ...]:
+        """Definitions called ``name`` whose parent is that qualified name, in order."""
+
+        return self._members.get((parent_qualified_name, name), ())
 
 
 def build_index(extracts: Sequence[ModuleExtract]) -> SymbolIndex:
@@ -58,14 +68,110 @@ class ImportBinding:
     targets: tuple[Definition, ...]
 
 
+def _path_module_name(path: str) -> str:
+    """The dotted name a path spells, such as ``src.pkg.mod`` for src/pkg/mod.py."""
+
+    pieces = path.replace("\\", "/").split("/")
+    parts = [part for part in pieces if part not in ("", ".")]
+    if not parts or not parts[-1].endswith(".py"):
+        return ""
+    if parts[-1] == "__init__.py":
+        parts.pop()
+    else:
+        parts[-1] = parts[-1][:-3]
+    return ".".join(parts)
+
+
+class _Exports:
+    """Where a module-level name really lives.
+
+    ``from pkg import name`` finds ``name`` defined in ``pkg``, or follows an
+    import at the top of ``pkg`` that brought ``name`` in (a re-export, such as
+    ``from pkg.impl import name`` in ``pkg/__init__.py``). A module may also be
+    reached by the dotted form of its path (``src.pkg.mod`` for ``pkg.mod``),
+    as code run from the repository root sometimes imports it.
+    """
+
+    def __init__(self, index: SymbolIndex, extracts: Sequence[ModuleExtract]) -> None:
+        self._index = index
+        self._by_module: dict[str, list[ModuleExtract]] = {}
+        aliases: dict[str, set[str]] = {}
+        for extract in extracts:
+            self._by_module.setdefault(extract.module_name, []).append(extract)
+            spelled = _path_module_name(extract.path)
+            if spelled and spelled != extract.module_name:
+                aliases.setdefault(spelled, set()).add(extract.module_name)
+        self._aliases = {
+            name: next(iter(found)) for name, found in aliases.items() if len(found) == 1
+        }
+
+    def canonical(self, module_name: str) -> str:
+        if module_name in self._by_module or not self._aliases:
+            return module_name
+        parts = module_name.split(".")
+        for cut in range(len(parts), 0, -1):
+            alias = self._aliases.get(".".join(parts[:cut]))
+            if alias is not None:
+                return _join(alias, ".".join(parts[cut:]))
+        return module_name
+
+    def find(
+        self,
+        module_name: str,
+        name: str,
+        seen: frozenset[tuple[str, str]] = frozenset(),
+    ) -> tuple[Definition, ...]:
+        direct = self._index.named(_join(module_name, name))
+        if direct:
+            return direct
+        key = (module_name, name)
+        if key in seen:
+            return ()
+        seen = seen | {key}
+        found: tuple[Definition, ...] = ()
+        for extract in self._by_module.get(module_name, ()):
+            for imported in extract.imports:
+                if imported.holder_qualified_name != module_name:
+                    continue
+                source = _module_name(extract, imported)
+                if source is None:
+                    continue
+                source = self.canonical(source)
+                if imported.name == "*":
+                    if name.startswith("_"):
+                        continue
+                    targets = self.find(source, name, seen)
+                elif _local_name(imported) != name:
+                    continue
+                elif imported.name is None:
+                    whole = source if imported.alias else source.split(".", 1)[0]
+                    targets = self._index.named(whole)
+                else:
+                    targets = self.find(source, imported.name, seen)
+                if targets:
+                    # A later import of the same name replaces an earlier one.
+                    found = targets
+        return found
+
+
 class ImportBindings:
     def __init__(
         self,
         resolutions: tuple[Resolution, ...],
         bindings: tuple[ImportBinding, ...],
+        exports: _Exports | None = None,
     ) -> None:
         self._resolutions = resolutions
         self._bindings = bindings
+        self.exports = exports
+        # A later import of a name replaces an earlier one, so the last wins.
+        self._by_owner: dict[tuple[SymbolRef, str], tuple[SymbolRef, ...]] = {}
+        for resolution in resolutions:
+            if resolution.kind == "import":
+                self._by_owner[(resolution.owner, resolution.detail)] = resolution.targets
+        self._by_holder: dict[tuple[str, str], tuple[Definition, ...]] = {}
+        for binding in bindings:
+            self._by_holder[(binding.holder_qualified_name, binding.local_name)] = binding.targets
 
     def resolutions(self) -> tuple[Resolution, ...]:
         return self._resolutions
@@ -78,29 +184,29 @@ class ImportBindings:
         holder_qualified_name: str,
         local_name: str,
     ) -> tuple[Definition, ...] | None:
-        found: tuple[Definition, ...] | None = None
-        for binding in self._bindings:
-            if binding.holder_qualified_name != holder_qualified_name:
-                continue
-            if binding.local_name != local_name:
-                continue
-            found = binding.targets
-        return found
+        return self._by_holder.get((holder_qualified_name, local_name))
+
+    def imported_by(self, owner: SymbolRef, local_name: str) -> tuple[SymbolRef, ...] | None:
+        """What the last import of ``local_name`` held by ``owner`` names, if any."""
+
+        return self._by_owner.get((owner, local_name))
 
 
 def bind_imports(extracts: Sequence[ModuleExtract]) -> ImportBindings:
 
     index = build_index(extracts)
+    exports = _Exports(index, extracts)
     resolutions: list[Resolution] = []
     bindings: list[ImportBinding] = []
     for extract in extracts:
         for imported in extract.imports:
-            _bind_import(index, extract, imported, resolutions, bindings)
-    return ImportBindings(tuple(resolutions), tuple(bindings))
+            _bind_import(index, exports, extract, imported, resolutions, bindings)
+    return ImportBindings(tuple(resolutions), tuple(bindings), exports)
 
 
 def _bind_import(
     index: SymbolIndex,
+    exports: _Exports,
     extract: ModuleExtract,
     imported: ImportRef,
     resolutions: list[Resolution],
@@ -110,15 +216,21 @@ def _bind_import(
     if owner is None:
         return
     if imported.name == "*":
-        _bind_star(index, extract, imported, owner, resolutions, bindings)
+        _bind_star(index, exports, extract, imported, owner, resolutions, bindings)
         return
-    target_name = _target_name(extract, imported)
-    targets = () if target_name is None else index.named(target_name)
+    module_name = _module_name(extract, imported)
+    if module_name is None:
+        targets: tuple[Definition, ...] = ()
+    elif imported.name is None:
+        targets = index.named(exports.canonical(module_name))
+    else:
+        targets = exports.find(exports.canonical(module_name), imported.name)
     _record(owner, imported, _local_name(imported), targets, resolutions, bindings)
 
 
 def _bind_star(
     index: SymbolIndex,
+    exports: _Exports,
     extract: ModuleExtract,
     imported: ImportRef,
     owner: Definition,
@@ -126,6 +238,8 @@ def _bind_star(
     bindings: list[ImportBinding],
 ) -> None:
     module_name = _module_name(extract, imported)
+    if module_name is not None:
+        module_name = exports.canonical(module_name)
     if module_name is None or not _module_is_known(index, module_name):
         resolutions.append(_resolution(owner, imported, "*", ()))
         return
@@ -163,15 +277,6 @@ def _local_name(imported: ImportRef) -> str:
     if imported.name:
         return imported.name
     return (imported.module or "").split(".", 1)[0]
-
-
-def _target_name(extract: ModuleExtract, imported: ImportRef) -> str | None:
-    module_name = _module_name(extract, imported)
-    if module_name is None:
-        return None
-    if imported.name is None:
-        return module_name
-    return _join(module_name, imported.name)
 
 
 def _module_name(extract: ModuleExtract, imported: ImportRef) -> str | None:
@@ -319,12 +424,8 @@ def _resolve_name_call(
 
 
 def _defined_in(index: SymbolIndex, scope: Definition, name: str) -> tuple[Definition, ...]:
-    found = [
-        item
-        for item in index.definitions()
-        if item.name == name and item.parent == scope.qualified_name and _contains(scope, item.span)
-    ]
-    return tuple(found)
+    members = index.members(scope.qualified_name, name)
+    return tuple(item for item in members if _contains(scope, item.span))
 
 
 def _imported_in(
@@ -333,14 +434,7 @@ def _imported_in(
     scope: Definition,
     name: str,
 ) -> tuple[Definition, ...] | None:
-    owner = _symbol(scope)
-    targets: tuple[SymbolRef, ...] | None = None
-    for resolution in imported.resolutions():
-        if resolution.kind != "import" or resolution.detail != name:
-            continue
-        if resolution.owner != owner:
-            continue
-        targets = resolution.targets
+    targets = imported.imported_by(_symbol(scope), name)
     if targets is None:
         return None
     found: list[Definition] = []
@@ -495,7 +589,7 @@ def _resolve_imported_attribute(
                 return
             brought_in = _imported_in(index, imported, scope, receiver)
             if brought_in is not None:
-                found = _attributes_on_modules(index, brought_in, attribute)
+                found = _attributes_on_modules(index, brought_in, attribute, imported.exports)
                 _record_call(owner, call, found, "imported-name", resolutions)
                 return
         scope = _parent_of(index, scope)
@@ -506,13 +600,18 @@ def _attributes_on_modules(
     index: SymbolIndex,
     brought_in: Sequence[Definition],
     attribute: str,
+    exports: _Exports | None = None,
 ) -> tuple[Definition, ...]:
     found: list[Definition] = []
     seen: set[SymbolRef] = set()
     for module in brought_in:
         if module.kind != "module":
             continue
-        for item in _defined_in(index, module, attribute):
+        items = _defined_in(index, module, attribute)
+        if not items and exports is not None:
+            # ``pkg.name`` where pkg/__init__.py imports name from a submodule.
+            items = exports.find(module.qualified_name, attribute)
+        for item in items:
             symbol = _symbol(item)
             if symbol in seen:
                 continue
@@ -622,7 +721,8 @@ def _lookup_attribute_outside(
             return (), ""
         brought_in = _imported_in(index, imported, current, receiver)
         if brought_in is not None:
-            return _attributes_on_modules(index, brought_in, attribute), "imported-name"
+            found = _attributes_on_modules(index, brought_in, attribute, imported.exports)
+            return found, "imported-name"
         current = _parent_of(index, current)
     return (), ""
 

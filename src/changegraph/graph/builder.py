@@ -54,8 +54,11 @@ def build_graph(
         )
         index[key] = node
 
+    holders: dict[tuple[str, str], list[Node]] = {}
+    for node in nodes:
+        holders.setdefault((node.qualified_name, node.path), []).append(node)
     edges = [
-        _contains_edge(definition, node, nodes) for definition, node in _children(items, nodes)
+        _contains_edge(definition, node, holders) for definition, node in _children(items, nodes)
     ]
     edges.extend(_resolution_edge(resolution, index) for resolution in resolutions)
     return ProgramGraph(tuple(nodes), tuple(edges))
@@ -107,8 +110,12 @@ def _symbol(module_name: str, definition: Definition) -> str:
     return definition.qualified_name
 
 
-def _contains_edge(definition: Definition, node: Node, nodes: list[Node]) -> Edge:
-    parent = _parent(definition, nodes)
+def _contains_edge(
+    definition: Definition,
+    node: Node,
+    holders: dict[tuple[str, str], list[Node]],
+) -> Edge:
+    parent = _parent(definition, holders)
     return Edge(
         kind="CONTAINS",
         source_id=parent.id,
@@ -123,14 +130,12 @@ def _contains_edge(definition: Definition, node: Node, nodes: list[Node]) -> Edg
     )
 
 
-def _parent(definition: Definition, nodes: list[Node]) -> Node:
+def _parent(definition: Definition, holders: dict[tuple[str, str], list[Node]]) -> Node:
     span = definition.span
     matches = [
         candidate
-        for candidate in nodes
-        if candidate.qualified_name == definition.parent
-        and candidate.path == span.path
-        and _covers(candidate, span.start_line, span.start_col, span.end_line, span.end_col)
+        for candidate in holders.get((definition.parent or "", span.path), ())
+        if _covers(candidate, span.start_line, span.start_col, span.end_line, span.end_col)
     ]
     if not matches:
         place = f"{span.path}:{span.start_line}"

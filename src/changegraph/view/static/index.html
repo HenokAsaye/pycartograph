@@ -20,523 +20,524 @@
         font-display: swap;
       }
       :root {
-        --sheet: #10141a;
-        --panel: #181e27;
-        --panel-2: #1e2631;
-        --ink: #e7eef2;
-        --mist: #93a6b4;
-        --line: #2c3846;
-        --accent: #7eb6ff;
-        --call: #7eb6ff;
-        --import: #e2b15a;
-        --inherit: #f0a3c2;
-        --warn: #f0b4a8;
-        --module: #c4b5fd;
-        --class: #5eead4;
-        --function: #86efac;
-        --method: #fbbf24;
-        --face: "Familjen Grotesk", sans-serif;
-        --gap: 8px;
+        --sheet: #0e1726;
+        --glass: rgba(21, 33, 55, 0.82);
+        --glass-strong: rgba(25, 39, 64, 0.95);
+        --raised: rgba(122, 146, 196, 0.12);
+        --ink: #e9eef6;
+        --mist: #8c9bb4;
+        --line: rgba(150, 172, 214, 0.16);
+        --focus: #9fd0ff;
+        --package: #9aa8ff;
+        --module: #b79cff;
+        --class: #4fd1c5;
+        --function: #8be38b;
+        --method: #f3c76b;
+        --call: #6cb8ff;
+        --import: #f0a65a;
+        --inherit: #f28db8;
+        --changed: #ff5d5d;
+        --direct: #ff9b42;
+        --transitive: #ffd166;
+        --uncertain: #b58cff;
+        --face: "Familjen Grotesk", system-ui, sans-serif;
         color-scheme: dark;
       }
       * { box-sizing: border-box; }
-      html, body { height: 100%; margin: 0; }
+      [hidden] { display: none !important; }
+      html, body { height: 100%; margin: 0; overflow: hidden; }
       body {
-        display: flex;
-        flex-direction: column;
         background: var(--sheet);
         color: var(--ink);
         font-family: var(--face);
-        font-size: 15px;
-        line-height: 1.4;
+        font-size: 14px;
+        line-height: 1.45;
       }
       button, input, select { font: inherit; color: inherit; }
       button { cursor: pointer; }
-      :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-      header {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 8px 12px;
-        min-height: 56px;
-        padding: 8px 12px;
-        border-bottom: 1px solid var(--line);
-        background: var(--panel);
+      :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+      .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+      #stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+      #stage.dragging { cursor: grabbing; }
+      #stage.over { cursor: pointer; }
+
+      .glass {
+        background: var(--glass);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(14px) saturate(1.2);
+        -webkit-backdrop-filter: blur(14px) saturate(1.2);
+        box-shadow: 0 18px 48px rgba(3, 8, 18, 0.45);
       }
-      h1 {
-        margin: 0;
-        font-size: 18px;
-        font-weight: 600;
-        letter-spacing: -0.02em;
-      }
-      #note {
-        margin: 0;
-        color: var(--mist);
-        font-size: 13px;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        max-width: 28vw;
-      }
-      #note.failed { color: var(--warn); }
-      .search {
-        position: relative;
+
+      /* Top bar */
+      #bar {
+        position: fixed;
+        z-index: 5;
+        top: 12px;
+        left: 12px;
+        right: 12px;
         display: flex;
         align-items: center;
-        gap: 8px;
-        flex: 1 1 280px;
-        margin-left: auto;
-        color: var(--mist);
-        font-size: 13px;
+        gap: 10px;
+        min-height: 52px;
+        padding: 6px 8px 6px 16px;
+        border-radius: 16px;
       }
+      #brand { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+      h1 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -0.03em; }
+      #note { margin: 0; color: var(--mist); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 26vw; }
+      #note.failed { color: var(--changed); }
+      #request { display: flex; gap: 8px; margin: 0; font-size: 13px; color: var(--mist); min-width: 0; }
+      #request a, #request span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #request a { color: var(--focus); }
+      .search { position: relative; flex: 1 1 260px; max-width: 460px; margin-left: auto; }
       .search input {
         width: 100%;
-        min-width: 0;
-        height: 36px;
-        padding: 0 10px;
+        height: 38px;
+        padding: 0 54px 0 14px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: rgba(8, 14, 26, 0.6);
+      }
+      .search input::placeholder { color: var(--mist); }
+      .search kbd {
+        position: absolute;
+        right: 10px;
+        top: 50%;
+        transform: translateY(-50%);
+        padding: 1px 6px;
         border: 1px solid var(--line);
         border-radius: 6px;
-        background: var(--sheet);
+        color: var(--mist);
+        font: 12px var(--face);
+        pointer-events: none;
       }
       #matches {
         position: absolute;
-        z-index: 6;
-        top: calc(100% + 4px);
+        z-index: 8;
+        top: calc(100% + 6px);
+        left: 0;
         right: 0;
-        width: min(420px, 80vw);
-        max-height: 320px;
+        max-height: 360px;
         overflow: auto;
         margin: 0;
-        padding: 4px;
+        padding: 6px;
         list-style: none;
-        background: var(--panel);
-        border: 1px solid var(--line);
-        border-radius: 8px;
+        border-radius: 12px;
+        background: var(--glass-strong);
       }
+      #matches li { color: var(--mist); font-size: 13px; padding: 4px 8px; }
+      #matches li:has(button) { padding: 0; }
       #matches button {
         display: grid;
+        grid-template-columns: 10px 1fr auto;
+        align-items: center;
+        column-gap: 10px;
         width: 100%;
-        gap: 2px;
         padding: 8px;
         border: 0;
-        border-radius: 4px;
+        border-radius: 8px;
         background: transparent;
         text-align: left;
       }
-      #matches button:hover, #matches button.active { background: var(--panel-2); }
-      #matches .path, #matches .mark { color: var(--mist); font-size: 12px; }
-      .picker, .text-button, .tool, .tree-item, .menu button, #open-graph {
-        border: 1px solid var(--line);
-        background: var(--panel-2);
-        border-radius: 6px;
-      }
-      .picker {
+      #matches button:hover, #matches button.active { background: var(--raised); }
+      #matches .path { grid-column: 2; color: var(--mist); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #matches .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #matches .mark { grid-row: 1 / span 2; grid-column: 3; font-size: 12px; }
+      .dot { width: 10px; height: 10px; border-radius: 50%; grid-row: 1 / span 2; }
+      .bar-button, .picker {
         display: inline-flex;
         align-items: center;
-        height: 36px;
+        gap: 6px;
+        height: 38px;
         padding: 0 12px;
-        background: var(--accent);
-        color: #10141a;
-        font-weight: 600;
-      }
-      .picker input { display: none; }
-      .text-button, .tool {
-        height: 36px;
-        padding: 0 10px;
-        background: transparent;
-      }
-      .text-button[aria-pressed="true"], .tool[aria-pressed="true"] {
-        border-color: var(--accent);
-        color: var(--accent);
-      }
-      #request { display: flex; gap: 8px; min-width: 0; margin: 0; font-size: 13px; color: var(--mist); }
-      #request a, #request span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      #request a { color: var(--accent); }
-      #workspace {
-        position: relative;
-        flex: 1;
-        min-height: 0;
-        display: grid;
-        grid-template-columns: 260px minmax(0, 1fr) 320px;
-      }
-      body:not(.ready) #workspace { grid-template-columns: minmax(0, 1fr); }
-      body:not(.ready) #explorer,
-      body:not(.ready) #rail { display: none; }
-      #explorer, #rail {
-        min-height: 0;
-        overflow: auto;
-        background: var(--panel);
-      }
-      #explorer { border-right: 1px solid var(--line); padding: 12px; }
-      #rail { border-left: 1px solid var(--line); padding: 12px 12px 24px; }
-      #canvas-wrap { position: relative; min-width: 0; min-height: 0; }
-      #stage { position: absolute; inset: 44px 0 64px; }
-      #trail {
-        position: absolute;
-        z-index: 3;
-        top: 8px;
-        left: 12px;
-        right: 160px;
-        display: flex;
-        flex-wrap: wrap;
-        gap: 4px;
-        align-items: center;
-      }
-      #trail button {
-        min-height: 28px;
-        padding: 2px 8px;
-        border: 0;
-        border-radius: 999px;
-        background: var(--panel);
-        color: var(--mist);
-      }
-      #trail button.current { color: var(--ink); background: var(--panel-2); }
-      #trail span { color: var(--mist); }
-      #history-bar { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
-      #history-bar button, #bookmarks button, #journey button, #actions button {
-        min-height: 32px;
-        padding: 2px 8px;
         border: 1px solid var(--line);
-        border-radius: 6px;
+        border-radius: 10px;
         background: transparent;
+        white-space: nowrap;
       }
-      #bookmarks { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
-      #journey, #actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 12px; }
-      #journey p, #source-note { margin: 8px 0 0; color: var(--mist); font-size: 13px; }
-      #sheet {
-        position: absolute;
-        inset: 0;
+      .bar-button[aria-pressed="true"] { background: var(--raised); }
+      .picker { background: var(--ink); color: var(--sheet); font-weight: 600; border-color: transparent; }
+      .picker input { display: none; }
+
+      /* Lens: filters and legend */
+      #lens {
+        position: fixed;
+        z-index: 4;
+        top: 76px;
+        left: 12px;
+        width: 236px;
+        max-height: calc(100vh - 168px);
+        overflow: auto;
+        padding: 14px 16px;
+        border-radius: 14px;
+      }
+      body.lens-closed #lens { display: none; }
+      #lens h2, #inspector h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--mist); }
+      #counts { margin: 0 0 14px; font-size: 13px; color: var(--mist); }
+      #counts strong { color: var(--ink); font-size: 22px; font-weight: 600; letter-spacing: -0.02em; display: block; line-height: 1.1; }
+      fieldset { margin: 0 0 14px; padding: 0; border: 0; }
+      legend { margin-bottom: 4px; font-size: 13px; font-weight: 600; color: var(--mist); }
+      fieldset label {
         display: flex;
-        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+        min-height: 30px;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      fieldset input[type="checkbox"] { accent-color: var(--focus); width: 15px; height: 15px; margin: 0; }
+      .key { display: flex; align-items: center; gap: 10px; margin: 0; min-height: 26px; font-size: 13px; }
+      .key small { color: var(--mist); font-size: 12px; margin-left: auto; }
+      .swatch { flex: none; width: 10px; height: 10px; border-radius: 50%; }
+      .stroke { flex: none; width: 22px; height: 0; border-top: 2px solid; }
+      #lens p.hint { margin: 10px 0 0; color: var(--mist); font-size: 12px; }
+
+      /* Inspector */
+      #inspector {
+        position: fixed;
+        z-index: 4;
+        top: 76px;
+        right: 12px;
+        width: 340px;
+        max-height: calc(100vh - 168px);
+        overflow: auto;
+        padding: 16px 18px 18px;
+        border-radius: 14px;
+        transform-origin: top right;
+        animation: lift 220ms cubic-bezier(.2, .8, .2, 1);
+      }
+      @keyframes lift { from { opacity: 0; transform: translateY(-6px) scale(.985); } }
+      #inspector[hidden] { display: none; }
+      #close-inspector {
+        position: absolute;
+        top: 10px;
+        right: 10px;
+        width: 30px;
+        height: 30px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--mist);
+        font-size: 18px;
+        line-height: 1;
+      }
+      #close-inspector:hover { background: var(--raised); color: var(--ink); }
+      #crumbs { display: flex; flex-wrap: wrap; gap: 2px 4px; margin: 0 28px 6px 0; font-size: 12px; color: var(--mist); }
+      #crumbs button { padding: 0; border: 0; background: none; color: var(--mist); }
+      #crumbs button:hover { color: var(--ink); text-decoration: underline; }
+      #detail-title { margin: 0 28px 4px 0; font-size: 22px; font-weight: 600; letter-spacing: -0.025em; line-height: 1.15; overflow-wrap: anywhere; }
+      #detail-kind { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 10px; font-size: 13px; color: var(--mist); }
+      #detail-fields { display: grid; grid-template-columns: 6.5rem 1fr; gap: 4px 10px; margin: 0 0 12px; font-size: 13px; }
+      #detail-fields dt { color: var(--mist); }
+      #detail-fields dd { margin: 0; overflow-wrap: anywhere; }
+      #actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
+      #actions button, .soft {
+        min-height: 34px;
+        padding: 4px 12px;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        background: transparent;
+        font-size: 13px;
+      }
+      #actions button:hover, .soft:hover { background: var(--raised); }
+      #actions button.primary { background: var(--changed); border-color: transparent; color: #1a0606; font-weight: 600; }
+      #actions button.primary:hover { background: #ff7a7a; }
+      #neighborhood { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+      #neighborhood legend { grid-column: 1 / -1; float: left; width: 100%; margin-bottom: 6px; }
+      #neighborhood label { display: grid; gap: 4px; font-size: 12px; color: var(--mist); min-height: 0; }
+      #neighborhood select {
+        height: 34px;
+        padding: 0 8px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: rgba(8, 14, 26, 0.6);
+        color: var(--ink);
+      }
+      .group { margin: 0 0 12px; }
+      .group h3 { display: flex; align-items: center; gap: 8px; }
+      .group h3 .swatch { width: 8px; height: 8px; }
+      .group h3 small { margin-left: auto; font-weight: 400; }
+      .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+      .chips button {
+        max-width: 100%;
+        min-height: 28px;
+        padding: 2px 10px;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        background: transparent;
+        font-size: 12px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .chips button:hover { background: var(--raised); }
+      .chips button[data-state="candidate"] { border-style: dashed; }
+      .chips .more { color: var(--mist); font-size: 12px; align-self: center; }
+      .evidence { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; font-size: 12px; }
+      .evidence li { padding: 6px 8px; border-radius: 8px; background: rgba(8, 14, 26, 0.45); }
+      .evidence li span { color: var(--mist); }
+      #source-note { margin: 0 0 12px; font-size: 12px; color: var(--mist); }
+
+      /* Impact */
+      #impact { margin: 4px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
+      #impact[hidden] { display: none; }
+      #impact p { margin: 0 0 8px; font-size: 13px; color: var(--mist); }
+      .tally { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin: 0 0 10px; }
+      .tally div { padding: 6px 8px; border-radius: 10px; background: rgba(8, 14, 26, 0.5); font-size: 12px; color: var(--mist); }
+      .tally strong { display: block; font-size: 20px; color: var(--ink); font-weight: 600; letter-spacing: -0.02em; line-height: 1.1; }
+      .tally div::before { content: ""; display: block; width: 18px; height: 3px; border-radius: 2px; margin-bottom: 6px; background: var(--c); }
+      .reach { display: grid; gap: 2px; margin: 0 0 8px; padding: 0; list-style: none; }
+      .reach button {
+        display: grid;
+        grid-template-columns: 8px 1fr auto;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        padding: 6px 8px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        text-align: left;
+        font-size: 13px;
+      }
+      .reach button:hover { background: var(--raised); }
+      .reach .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .reach small { color: var(--mist); font-size: 12px; }
+      #why { margin: 0 0 10px; padding: 8px 10px; border-radius: 10px; background: rgba(8, 14, 26, 0.5); font-size: 12px; color: var(--mist); }
+      #why[hidden] { display: none; }
+      #why b { color: var(--ink); font-weight: 600; }
+
+      /* Impact banner */
+      #wave {
+        position: fixed;
+        z-index: 5;
+        top: 76px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        width: max-content;
+        max-width: min(820px, calc(100vw - 24px));
+        padding: 6px 6px 6px 16px;
+        border-radius: 22px;
+        font-size: 13px;
+      }
+      @media (min-width: 1201px) { #wave { max-width: calc(100vw - 680px); } }
+      #wave-text { min-width: 0; line-height: 1.35; }
+      #wave-text b { font-weight: 600; }
+      #wave .pill { display: inline-flex; align-items: center; gap: 5px; margin-left: 10px; color: var(--mist); white-space: nowrap; }
+      #wave .pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+      #wave button { flex: none; min-height: 30px; padding: 2px 12px; border: 1px solid var(--line); border-radius: 999px; background: transparent; font-size: 13px; }
+      #wave button:hover { background: var(--raised); }
+
+      /* Dock */
+      #dock {
+        position: fixed;
+        z-index: 4;
+        bottom: 16px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        padding: 6px;
+        border-radius: 14px;
+      }
+      #dock[hidden] { display: none; }
+      #dock .sep { width: 1px; height: 22px; margin: 0 4px; background: var(--line); }
+      .tool {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 38px;
+        min-width: 38px;
         justify-content: center;
-        gap: 12px;
-        max-width: 36rem;
+        padding: 0 10px;
+        border: 0;
+        border-radius: 10px;
+        background: transparent;
+        font-size: 13px;
+        white-space: nowrap;
+      }
+      .tool:hover { background: var(--raised); }
+      .tool[aria-pressed="false"] { color: var(--mist); }
+      .tool svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+      #zoom-level { min-width: 48px; color: var(--mist); font-size: 12px; text-align: center; }
+
+      /* Empty state */
+      #sheet {
+        position: fixed;
+        z-index: 3;
+        inset: 0;
+        display: grid;
+        place-content: center;
+        justify-items: start;
+        gap: 14px;
+        max-width: 34rem;
         margin: auto;
         padding: 24px;
       }
       #sheet[hidden] { display: none; }
-      #sheet-text { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
-      #sheet-hint { margin: 0; color: var(--mist); }
-      #sheet.failed #sheet-text { color: var(--warn); font-size: 18px; }
-      #open-graph {
-        width: fit-content;
-        height: 44px;
-        padding: 0 16px;
-        background: var(--accent);
-        color: #10141a;
-        font-weight: 600;
-      }
-      #counts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 12px; color: var(--mist); font-size: 13px; }
-      #counts span { display: inline; }
-      #tree { display: flex; flex-direction: column; gap: 2px; }
-      .tree-item {
-        display: flex;
-        justify-content: space-between;
-        gap: 8px;
-        width: 100%;
-        min-height: 32px;
-        padding: 6px 8px;
-        border: 0;
-        background: transparent;
-        text-align: left;
-      }
-      .tree-item.current { background: var(--panel-2); }
-      .tree-item .tree-mark { color: var(--mist); font-size: 12px; }
-      .tree-item.kind-module { box-shadow: inset 2px 0 var(--module); }
-      .tree-item.kind-class { box-shadow: inset 2px 0 var(--class); }
-      .tree-item.kind-function { box-shadow: inset 2px 0 var(--function); }
-      .tree-item.kind-method { box-shadow: inset 2px 0 var(--method); }
-      fieldset {
-        margin: 16px 0 0;
-        padding: 0;
-        border: 0;
-      }
-      legend { margin-bottom: 8px; font-size: 13px; color: var(--mist); }
-      fieldset label, .choice {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        min-height: 28px;
-        font-size: 13px;
-      }
-      #neighborhood { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-      #neighborhood legend, #focus-kind, #clear-focus { grid-column: 1 / -1; }
-      #neighborhood select, #layout {
-        height: 36px;
-        border: 1px solid var(--line);
-        border-radius: 6px;
-        background: var(--sheet);
-      }
-      #detail-title { margin: 0 0 8px; font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
-      #detail-title.prompt { font-size: 15px; font-weight: 400; color: var(--mist); }
-      #detail-fields { display: grid; grid-template-columns: 7.5rem 1fr; gap: 4px 8px; margin: 0; }
-      #detail-fields dt { color: var(--mist); font-size: 13px; }
-      #detail-fields dd { margin: 0; overflow-wrap: anywhere; }
-      #contains { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
-      #contains button {
-        min-height: 28px;
-        padding: 2px 8px;
-        border: 1px solid var(--line);
-        border-radius: 999px;
-        background: transparent;
-        font-size: 13px;
-      }
-      #edge-list { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; }
-      #edge-list h3 { margin: 8px 0; font-size: 13px; font-weight: 600; color: var(--mist); }
-      #edge-list button {
-        display: grid;
-        grid-template-columns: 10px 1fr;
-        grid-template-rows: auto auto;
-        column-gap: 8px;
-        width: 100%;
-        padding: 6px;
-        border: 0;
-        border-radius: 6px;
-        background: transparent;
-        text-align: left;
-      }
-      #edge-list button.picked { background: var(--panel-2); }
-      #edge-list i { grid-row: 1 / span 2; align-self: center; width: 10px; height: 10px; border-radius: 50%; }
-      #edge-list .meta { color: var(--mist); font-size: 12px; }
-      #edge-list .dest { overflow-wrap: anywhere; }
-      #edge-list button[data-kind="CALLS"] i { background: var(--call); }
-      #edge-list button[data-kind="IMPORTS"] i { background: var(--import); }
-      #edge-list button[data-kind="INHERITS"] i { background: var(--inherit); }
-      #edge-list button[data-state="candidate"] i { border-radius: 0; }
-      #edge-list button[data-state="unresolved"] i { background: transparent; border: 1px dashed var(--mist); }
-      #impact { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--mist); font-size: 13px; }
-      #impact strong { color: var(--ink); font-weight: 600; }
-      #toolbar {
-        position: absolute;
-        z-index: 3;
-        left: 12px;
-        bottom: 8px;
-        display: flex;
-        flex-wrap: wrap;
-        gap: 4px;
-        max-width: calc(100% - 180px);
-        padding: 4px;
-        border: 1px solid var(--line);
-        border-radius: 8px;
-        background: var(--panel);
-      }
-      .tool { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; }
-      .tool svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2; }
-      #minimap {
-        position: absolute;
-        z-index: 3;
-        right: 12px;
-        bottom: 72px;
-        width: 168px;
-        height: 112px;
-        border: 1px solid var(--line);
-        border-radius: 6px;
-        background: var(--panel);
-      }
+      #sheet-text { margin: 0; font-size: clamp(28px, 4vw, 42px); font-weight: 600; letter-spacing: -0.035em; line-height: 1.05; }
+      #sheet-hint { margin: 0; color: var(--mist); max-width: 30rem; }
+      #sheet.failed #sheet-text { color: var(--changed); font-size: 24px; }
+      #open-graph { height: 46px; padding: 0 20px; border: 0; border-radius: 12px; background: var(--ink); color: var(--sheet); font-weight: 600; }
+      body.drop #sheet-text::after { content: " Drop it."; color: var(--focus); }
+
       #tooltip, #menu {
         position: fixed;
-        z-index: 7;
-        max-width: 280px;
-        padding: 8px 10px;
-        border: 1px solid var(--line);
-        border-radius: 6px;
-        background: var(--panel);
+        z-index: 9;
+        max-width: 300px;
+        border-radius: 10px;
         font-size: 13px;
-        pointer-events: none;
       }
-      #menu { pointer-events: auto; display: flex; flex-direction: column; padding: 4px; }
-      #menu button {
-        min-height: 32px;
-        padding: 6px 8px;
-        border: 0;
-        background: transparent;
-        text-align: left;
-      }
-      #menu button:hover { background: var(--panel-2); }
-      .swatch { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 2px; }
-      @media (max-width: 1100px) {
-        #workspace { grid-template-columns: 220px minmax(0, 1fr); }
-        #rail {
-          position: absolute;
-          z-index: 4;
-          top: 0;
-          right: 0;
-          bottom: 0;
-          width: min(360px, 86vw);
-          transform: translateX(104%);
-          transition: transform 180ms ease;
-        }
-        body.inspector-open #rail { transform: translateX(0); }
-      }
-      @media (max-width: 800px) {
-        header { flex-wrap: wrap; }
-        #note { max-width: 100%; }
-        .search { margin-left: 0; flex-basis: 100%; }
-        .search input { height: 44px; }
-        .tree-item { min-height: 44px; }
-        #stage { bottom: 112px; }
-        #workspace { grid-template-columns: 1fr; grid-template-rows: minmax(280px, 1fr) auto; }
-        #explorer {
-          display: none;
-          position: absolute;
-          z-index: 5;
-          top: 8px;
+      #tooltip { padding: 8px 10px; pointer-events: none; }
+      #tooltip b { display: block; font-weight: 600; }
+      #tooltip span { display: block; color: var(--mist); font-size: 12px; }
+      #tooltip[hidden], #menu[hidden] { display: none; }
+      #menu { display: flex; flex-direction: column; min-width: 200px; padding: 4px; }
+      #menu button { min-height: 34px; padding: 6px 10px; border: 0; border-radius: 7px; background: transparent; text-align: left; }
+      #menu button:hover, #menu button:focus-visible { background: var(--raised); }
+      #menu hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--line); }
+
+      @media (max-width: 900px) {
+        #note, #request, .search kbd { display: none; }
+        #lens { top: auto; bottom: 76px; max-height: 50vh; }
+        body:not(.lens-open) #lens { display: none; }
+        #inspector {
+          top: auto;
           left: 8px;
           right: 8px;
-          max-height: 70vh;
-          border: 1px solid var(--line);
-          border-radius: 8px;
-        }
-        body.explorer-open #explorer { display: block; }
-        #rail {
-          position: static;
-          display: none;
+          bottom: 76px;
           width: auto;
-          max-height: 46vh;
-          transform: none;
-          border-left: 0;
-          border-top: 1px solid var(--line);
+          max-height: 52vh;
         }
-        body.inspector-open #rail { display: block; }
-        #toolbar { max-width: calc(100% - 24px); }
-        #toggle-map, #minimap { display: none; }
-        .tool, .picker, .text-button { min-height: 44px; }
+        #wave { top: 76px; }
+        .tool span.label { display: none; }
+        .tool, .bar-button, .picker { min-height: 44px; }
       }
-      @media (min-width: 1101px) {
-        body.explorer-closed #workspace { grid-template-columns: 0 minmax(0, 1fr) 320px; }
-        body.inspector-closed #workspace { grid-template-columns: 260px minmax(0, 1fr) 0; }
-        body.explorer-closed.inspector-closed #workspace { grid-template-columns: 0 minmax(0, 1fr) 0; }
-        body.explorer-closed #explorer, body.inspector-closed #rail { padding: 0; border: 0; overflow: hidden; }
+      @media (max-width: 560px) {
+        #bar { flex-wrap: wrap; }
+        .search { order: 9; flex-basis: 100%; max-width: none; }
+        #lens, #inspector, #wave { top: auto; }
+        #wave { top: 128px; }
       }
       @media (prefers-reduced-motion: reduce) {
-        #rail { transition: none; }
+        #inspector { animation: none; }
       }
     </style>
   </head>
-  <body>
-    <header>
-      <h1>CodeGraph</h1>
-      <p id="note">No graph open</p>
+  <body class="lens-closed">
+    <canvas id="stage" role="img" aria-label="Program graph"></canvas>
+
+    <header id="bar" class="glass">
+      <div id="brand">
+        <h1>CodeGraph</h1>
+        <p id="note">No graph open</p>
+      </div>
       <p id="request" hidden></p>
-      <button type="button" class="text-button" id="toggle-explorer" aria-pressed="true">Symbols</button>
-      <button type="button" class="text-button" id="toggle-inspector" aria-pressed="true">Details</button>
-      <label class="search" for="search">Search
-        <input id="search" type="search" placeholder="Name or qualified name" autocomplete="off" disabled />
-        <ul id="matches" hidden></ul>
+      <label class="search" for="search">
+        <span class="sr">Search</span>
+        <input id="search" type="search" placeholder="Search symbols" autocomplete="off" disabled />
+        <kbd>/</kbd>
+        <ul id="matches" class="glass" hidden></ul>
       </label>
+      <button type="button" class="bar-button" id="toggle-lens" aria-pressed="false" aria-controls="lens">Filters</button>
       <label class="picker">Open graph
         <input id="file" type="file" accept="application/json,.json" />
       </label>
-      <button type="button" class="text-button" id="impact-toggle" aria-pressed="false" hidden>Emphasize marks</button>
     </header>
-    <div id="workspace">
-      <aside id="explorer" aria-label="Symbols">
-        <div id="history-bar">
-          <button type="button" id="back" disabled>Back</button>
-          <button type="button" id="forward" disabled>Forward</button>
-          <button type="button" id="bookmark" disabled>Bookmark</button>
-        </div>
-        <p id="place">Repository overview</p>
-        <div id="bookmarks"></div>
-        <p id="counts">
-          <span id="count-total"></span>
-          <span id="count-module"></span>
-          <span id="count-class"></span>
-          <span id="count-function"></span>
-          <span id="count-method"></span>
-          <span id="count-links"></span>
-        </p>
-        <div id="tree"></div>
-        <fieldset id="nodes">
-          <legend>Symbol kinds</legend>
-          <label><input type="checkbox" name="node" value="module" checked /> module</label>
-          <label><input type="checkbox" name="node" value="class" checked /> class</label>
-          <label><input type="checkbox" name="node" value="function" checked /> function</label>
-          <label><input type="checkbox" name="node" value="method" checked /> method</label>
-        </fieldset>
-        <fieldset id="filters">
-          <legend>Edges to draw</legend>
-          <label><input type="checkbox" name="kind" value="CALLS" checked /> CALLS</label>
-          <label><input type="checkbox" name="kind" value="IMPORTS" checked /> IMPORTS</label>
-          <label><input type="checkbox" name="kind" value="INHERITS" checked /> INHERITS</label>
-          <label><input type="checkbox" name="state" value="resolved" checked /> resolved</label>
-          <label><input type="checkbox" name="state" value="candidate" checked /> candidate</label>
-          <label><input type="checkbox" name="state" value="unresolved" checked /> unresolved</label>
-        </fieldset>
-        <fieldset id="legend">
-          <legend>Relationship legend</legend>
-          <p class="choice"><i class="swatch" style="background: var(--call)"></i> CALLS, solid when resolved</p>
-          <p class="choice"><i class="swatch" style="background: var(--import)"></i> IMPORTS</p>
-          <p class="choice"><i class="swatch" style="background: var(--inherit)"></i> INHERITS</p>
-          <p class="choice"><i class="swatch" style="background: transparent; border: 1px dashed var(--mist)"></i> dashed candidate, dotted unresolved</p>
-        </fieldset>
-      </aside>
-      <div id="canvas-wrap">
-        <nav id="trail" aria-label="Exploration path"></nav>
-        <div id="stage" role="img" aria-label="Program graph"></div>
-        <div id="sheet">
-          <p id="sheet-text">Open a version 1 graph.</p>
-          <p id="sheet-hint">Choose the JSON file written by codegraph. This page draws that file. It does not scan the repository.</p>
-          <button type="button" id="open-graph">Open graph</button>
-        </div>
-        <div id="toolbar" aria-label="Graph">
-          <button type="button" class="tool" id="zoom-in" data-needs-graph disabled aria-label="Zoom in">+</button>
-          <button type="button" class="tool" id="zoom-out" data-needs-graph disabled aria-label="Zoom out">−</button>
-          <button type="button" class="tool" id="fit" data-needs-graph disabled aria-label="Fit graph">Fit</button>
-          <button type="button" class="tool" id="center" data-needs-graph disabled aria-label="Center selection">Center</button>
-          <button type="button" class="tool" id="reset-layout" data-needs-graph disabled>Reset</button>
-          <select id="layout" data-needs-graph disabled aria-label="Layout">
-            <option value="cose">Force</option>
-            <option value="nested">Packed</option>
-            <option value="breadthfirst">Layered</option>
-            <option value="circle">Circle</option>
+
+    <aside id="lens" class="glass" aria-label="Filters and legend">
+      <p id="counts"></p>
+      <fieldset id="filters">
+        <legend>Relationships</legend>
+        <label><input type="checkbox" name="kind" value="CALLS" checked /><i class="stroke" style="border-color: var(--call)"></i> Calls</label>
+        <label><input type="checkbox" name="kind" value="IMPORTS" checked /><i class="stroke" style="border-color: var(--import)"></i> Imports</label>
+        <label><input type="checkbox" name="kind" value="INHERITS" checked /><i class="stroke" style="border-color: var(--inherit)"></i> Inherits</label>
+      </fieldset>
+      <fieldset id="states">
+        <legend>Certainty</legend>
+        <label><input type="checkbox" name="state" value="resolved" checked /><i class="stroke" style="border-color: var(--ink)"></i> Resolved</label>
+        <label><input type="checkbox" name="state" value="candidate" checked /><i class="stroke" style="border-color: var(--ink); border-top-style: dashed"></i> Candidate</label>
+        <label><input type="checkbox" name="state" value="unresolved" checked /><i class="stroke" style="border-color: var(--mist); border-top-style: dotted"></i> Unresolved</label>
+      </fieldset>
+      <h2>Symbols</h2>
+      <p class="key"><i class="swatch" style="background: var(--package)"></i> Package <small>folder</small></p>
+      <p class="key"><i class="swatch" style="background: var(--module)"></i> Module <small>file</small></p>
+      <p class="key"><i class="swatch" style="background: var(--class)"></i> Class</p>
+      <p class="key"><i class="swatch" style="background: var(--function)"></i> Function</p>
+      <p class="key"><i class="swatch" style="background: var(--method)"></i> Method</p>
+      <h2 style="margin-top: 14px">Impact</h2>
+      <p class="key"><i class="swatch" style="background: var(--changed)"></i> Changed</p>
+      <p class="key"><i class="swatch" style="background: var(--direct)"></i> Direct <small>one step</small></p>
+      <p class="key"><i class="swatch" style="background: var(--transitive)"></i> Transitive <small>further</small></p>
+      <p class="key"><i class="swatch" style="background: var(--uncertain)"></i> Uncertain <small>via a guess</small></p>
+      <p class="hint">Double-click a bubble to open it. Double-click inside an open one, or use its − tab, to close it. Particles move the way the dependency points.</p>
+    </aside>
+
+    <section id="wave" class="glass" aria-live="polite" hidden>
+      <span id="wave-text"></span>
+      <button type="button" id="wave-replay">Replay</button>
+      <button type="button" id="wave-open">Open affected</button>
+      <button type="button" id="wave-clear" aria-label="Clear impact">Clear</button>
+    </section>
+
+    <aside id="inspector" class="glass" aria-label="Details" hidden>
+      <button type="button" id="close-inspector" aria-label="Close details">×</button>
+      <nav id="crumbs" aria-label="Location"></nav>
+      <h2 id="detail-title"></h2>
+      <p id="detail-kind"></p>
+      <dl id="detail-fields"></dl>
+      <div id="actions"></div>
+      <p id="source-note" hidden></p>
+      <fieldset id="neighborhood">
+        <legend>Neighborhood</legend>
+        <label>Direction
+          <select id="direction">
+            <option value="both">Both ways</option>
+            <option value="out">Dependencies</option>
+            <option value="in">Dependents</option>
           </select>
-          <button type="button" class="tool" id="toggle-map" data-needs-graph disabled aria-pressed="true">Map</button>
-          <button type="button" class="tool" id="fullscreen" data-needs-graph disabled>Full screen</button>
-          <button type="button" class="tool" id="show-hidden" data-needs-graph disabled>Show hidden</button>
-        </div>
-        <canvas id="minimap" width="168" height="112" aria-label="Graph map" hidden></canvas>
-        <div id="tooltip" hidden></div>
-        <div id="menu" hidden role="menu"></div>
-      </div>
-      <aside id="rail" aria-label="Details" hidden>
-        <h2 id="detail-title" class="prompt">Select a symbol or an edge.</h2>
-        <dl id="detail-fields"></dl>
-        <div id="contains"></div>
-        <div id="actions"></div>
-        <p id="source-note" hidden></p>
-        <section id="journey" aria-label="Journeys">
-          <button type="button" data-journey="startup">Follow startup calls</button>
-          <button type="button" data-journey="calls">Follow calls</button>
-          <button type="button" data-journey="dependents">Who depends on this</button>
-          <button type="button" data-journey="module">Open this module</button>
-          <button type="button" data-journey="class">Explore this class</button>
-          <div id="journey-body"></div>
-        </section>
-        <fieldset id="neighborhood">
-          <legend>Neighborhood</legend>
-          <label>Direction
-            <select id="direction">
-              <option value="out">Dependencies</option>
-              <option value="in">Dependents</option>
-              <option value="both">Both</option>
-            </select>
-          </label>
-          <label>Depth
-            <select id="depth">
-              <option value="1">1</option>
-              <option value="2">2</option>
-              <option value="3">3</option>
-            </select>
-          </label>
-          <p id="focus-kind" hidden></p>
-          <button type="button" id="clear-focus" hidden>All relationships</button>
-        </fieldset>
-        <div id="edge-list"></div>
-        <section id="impact" hidden></section>
-      </aside>
+        </label>
+        <label>Depth
+          <select id="depth">
+            <option value="1">1 step</option>
+            <option value="2">2 steps</option>
+            <option value="3">3 steps</option>
+          </select>
+        </label>
+      </fieldset>
+      <div id="relations"></div>
+      <section id="impact" aria-label="Impact" hidden></section>
+    </aside>
+
+    <nav id="dock" class="glass" aria-label="Graph controls" hidden>
+      <button type="button" class="tool" id="zoom-out" aria-label="Zoom out" title="Zoom out (−)"><svg viewBox="0 0 24 24"><path d="M5 12h14" /></svg></button>
+      <span id="zoom-level">100%</span>
+      <button type="button" class="tool" id="zoom-in" aria-label="Zoom in" title="Zoom in (+)"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg></button>
+      <button type="button" class="tool" id="fit" title="Fit everything (F)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg><span class="label">Fit</span></button>
+      <i class="sep"></i>
+      <button type="button" class="tool" id="expand-all" title="Open every visible bubble one level (E)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M12 2v4M12 18v4M2 12h4M18 12h4" /></svg><span class="label">Open level</span></button>
+      <button type="button" class="tool" id="collapse-all" title="Close everything back to the overview (C)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /><path d="M9 12h6" /></svg><span class="label">Close all</span></button>
+      <button type="button" class="tool" id="shake" title="Loosen and resettle the layout"><svg viewBox="0 0 24 24"><path d="M3 12c3-6 6 6 9 0s6 6 9 0" /></svg><span class="label">Resettle</span></button>
+      <i class="sep"></i>
+      <button type="button" class="tool" id="motion" aria-pressed="true" title="Flow animation (Space)"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg><span class="label">Flow</span></button>
+    </nav>
+
+    <div id="sheet">
+      <p id="sheet-text">Open a graph to explore it.</p>
+      <p id="sheet-hint">Choose the version 1 JSON that <code>codegraph graph</code> writes, or drop it on this page. The page draws that file. It does not scan the repository.</p>
+      <button type="button" id="open-graph">Open graph</button>
     </div>
-    <script src="cytoscape.min.js"></script>
+
+    <div id="tooltip" class="glass" hidden></div>
+    <div id="menu" class="glass" role="menu" hidden></div>
+    <p id="live" class="sr" aria-live="polite"></p>
+
     <script src="app.js"></script>
   </body>
 </html>
