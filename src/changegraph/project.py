@@ -23,7 +23,7 @@ from changegraph.integrations.git import (
     revision_worktree,
 )
 from changegraph.integrations.models import GitAuthError, GitError, RemotePullRequest
-from changegraph.parsing.python_parser import parse_source
+from changegraph.parsing.python_parser import absolute_imports, import_module_names, parse_source
 from changegraph.repository.models import ScanOptions, ScanRootError
 from changegraph.repository.scanner import find_root, scan
 from changegraph.symbols.resolver import resolve
@@ -354,9 +354,19 @@ def _load(
     scanned = scan(root, ScanOptions(discover_root=discover))
     notes = [f"{error.path}: {error.message}" for error in scanned.errors]
     _say(progress, f"Parsing {len(scanned.files)} Python files")
+    # Parse with path names first, then rename the files the code itself
+    # imports under another name (such as ``pkg.mod`` for src/pkg/mod.py).
+    first = {
+        source.relative_path: parse_source(source.relative_path, source.text)
+        for source in scanned.files
+    }
+    names = import_module_names(first, absolute_imports(first.values()))
     extracts = []
     for source in scanned.files:
-        extract = parse_source(source.relative_path, source.text)
+        extract = first[source.relative_path]
+        name = names[source.relative_path]
+        if name != extract.module_name:
+            extract = parse_source(source.relative_path, source.text, name)
         for error in extract.errors:
             place = error.path if error.line is None else f"{error.path}:{error.line}"
             notes.append(f"{place}: {error.message}")
