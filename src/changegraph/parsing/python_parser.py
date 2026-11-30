@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Iterable
 from typing import Any
 
 from changegraph.symbols.models import (
@@ -18,7 +19,7 @@ _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _Scoped = ast.ClassDef | _Function
 
 
-def module_name_from_path(relative_path: str) -> str:
+def _path_parts(relative_path: str) -> list[str]:
     parts: list[str] = []
     for part in relative_path.replace("\\", "/").split("/"):
         if part in ("", "."):
@@ -28,6 +29,76 @@ def module_name_from_path(relative_path: str) -> str:
                 parts.pop()
             continue
         parts.append(part)
+    return parts
+
+
+def import_module_names(
+    relative_paths: Iterable[str],
+    imported: Iterable[str] = (),
+) -> dict[str, str]:
+    """Name each file the way the repository's own imports name it.
+
+    Directories with an ``__init__.py`` are packages and always stay in the
+    name. The directories above the outermost package (such as ``src``) may or
+    may not be part of it: a project can put ``src`` on the import path and
+    write ``import pkg.mod``, or run from the root and write
+    ``import src.pkg.mod``. ``imported`` holds the absolute module names the
+    code imports (``from a import b`` counts as ``a`` and ``a.b``). For each
+    such directory, the form those imports use most is chosen. With no import
+    to go by, the name is the dotted path, as :func:`module_name_from_path`
+    gives it. Two files may end up with one name.
+    """
+
+    cleaned = {path: _path_parts(path) for path in relative_paths}
+    packages = {
+        tuple(parts[:-1]) for parts in cleaned.values() if parts and parts[-1] == "__init__.py"
+    }
+    used: dict[str, int] = {}
+    for name in imported:
+        used[name] = used.get(name, 0) + 1
+
+    starts: dict[str, int] = {}
+    groups: dict[tuple[str, ...], list[str]] = {}
+    for path, parts in cleaned.items():
+        start = len(parts) - 1
+        while start > 0 and tuple(parts[:start]) in packages:
+            start -= 1
+        starts[path] = start
+        groups.setdefault(tuple(parts[:start]), []).append(path)
+
+    names: dict[str, str] = {}
+    for folder, members in groups.items():
+        chosen = 0
+        best = 0
+        for cut in range(len(folder), -1, -1):
+            score = 0
+            for path in members:
+                name = module_name_from_path("/".join(cleaned[path][cut:]))
+                score += used.get(name, 0)
+            if score > best:
+                best = score
+                chosen = cut
+        for path in members:
+            names[path] = module_name_from_path("/".join(cleaned[path][chosen:]))
+    return names
+
+
+def absolute_imports(extracts: Iterable[ModuleExtract]) -> tuple[str, ...]:
+    """The absolute module names that ``import`` statements in ``extracts`` reach."""
+
+    found: list[str] = []
+    for extract in extracts:
+        for imported in extract.imports:
+            if imported.level != 0 or not imported.module:
+                continue
+            found.append(imported.module)
+            if imported.name and imported.name != "*":
+                found.append(f"{imported.module}.{imported.name}")
+    return tuple(found)
+
+
+def module_name_from_path(relative_path: str) -> str:
+    parts = _path_parts(relative_path)
     if not parts:
         return ""
     filename = parts[-1]
@@ -42,10 +113,17 @@ def module_name_from_path(relative_path: str) -> str:
     return ".".join(parts)
 
 
-def parse_source(relative_path: str, text: str) -> ModuleExtract:
+def parse_source(relative_path: str, text: str, module_name: str | None = None) -> ModuleExtract:
+    """Parse one file. ``module_name`` defaults to the name the path spells.
+
+    Pass the name from :func:`import_module_names` when the whole file set is
+    known, so qualified names match what other files import.
+    """
+
     if text.startswith("\ufeff"):
         text = text[1:]
-    module_name = module_name_from_path(relative_path)
+    if module_name is None:
+        module_name = module_name_from_path(relative_path)
     try:
         tree = ast.parse(text, filename=relative_path)
     except SyntaxError as exc:
@@ -421,7 +499,9 @@ def _module_span(path: str, text: str) -> SourceSpan:
         start_line=1,
         start_col=0,
         end_line=len(lines),
-        end_col=len(lines[-1]),
+        # ``ast`` columns count UTF-8 bytes, so the module end must too, or a
+        # definition ending on a last line with non-ASCII text overruns it.
+        end_col=len(lines[-1].encode("utf-8")),
     )
 
 
