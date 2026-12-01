@@ -87,6 +87,8 @@ Every edge carries evidence: file, line, method, state, and an optional detail. 
 
 `CALLS`, `IMPORTS`, and `INHERITS` point from the dependent symbol to the symbol it depends on. A `CALLS` edge from `handle_request` to `validate_token` means `handle_request` calls `validate_token`. Impact analysis walks those edges in reverse. `CONTAINS` points from the container to the definition inside it.
 
+An `IMPORTS` edge normally points at the imported definition, such as the class `from pkg.models import EdgeKind` names. When that name has no node of its own — a module-level constant, type alias, or singleton, which the parser does not record as a definition — but its module is in the repository, the edge instead points at that module and its evidence method is `module`. This keeps the repository overview's module-to-module dependency lines complete. The imported name stays unbound, so calls never mis-resolve to the module, and an import whose module is not in the repository (standard library or third party) stays unresolved with method `external`.
+
 The graph is a custom structure with lookup by id, by qualified name, and in either direction. NetworkX is not a dependency. The core has no runtime libraries, and every edge has to carry evidence. `to_json` and `from_json` write version 1 of this structure and read it back. Loading checks that every endpoint exists.
 
 | State | Meaning |

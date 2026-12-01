@@ -219,13 +219,46 @@ def _bind_import(
         _bind_star(index, exports, extract, imported, owner, resolutions, bindings)
         return
     module_name = _module_name(extract, imported)
-    if module_name is None:
+    canonical = exports.canonical(module_name) if module_name is not None else None
+    if canonical is None:
         targets: tuple[Definition, ...] = ()
     elif imported.name is None:
-        targets = index.named(exports.canonical(module_name))
+        targets = index.named(canonical)
     else:
-        targets = exports.find(exports.canonical(module_name), imported.name)
-    _record(owner, imported, _local_name(imported), targets, resolutions, bindings)
+        targets = exports.find(canonical, imported.name)
+    local_name = _local_name(imported)
+    if targets:
+        _record(owner, imported, local_name, targets, resolutions, bindings)
+        return
+    module = _in_repo_module(index, canonical, extract.module_name)
+    if module is not None:
+        # The imported name has no node of its own (a module-level constant,
+        # type alias, or singleton), but its module is in the repository. Point
+        # the IMPORTS edge at that module so the architectural map shows the
+        # dependency. The name stays unbound, so calls never mis-resolve to it.
+        resolutions.append(_resolution(owner, imported, local_name, (module,), "module"))
+        bindings.append(ImportBinding(owner.qualified_name, local_name, ()))
+        return
+    _record(owner, imported, local_name, (), resolutions, bindings)
+
+
+def _in_repo_module(
+    index: SymbolIndex,
+    module_name: str | None,
+    home: str,
+) -> Definition | None:
+    """The single in-repo module named ``module_name``, unless it is ``home``.
+
+    ``home`` is the module the import lives in; it guards against an import that
+    would otherwise point a module at itself.
+    """
+
+    if module_name is None or module_name == home:
+        return None
+    modules = [item for item in index.named(module_name) if item.kind == "module"]
+    if len(modules) == 1:
+        return modules[0]
+    return None
 
 
 def _bind_star(
@@ -355,13 +388,16 @@ def _resolution(
     imported: ImportRef,
     local_name: str,
     targets: tuple[Definition, ...],
+    method: str | None = None,
 ) -> Resolution:
+    if method is None:
+        method = "import" if targets else "external"
     return Resolution(
         kind="import",
         owner=_symbol(owner),
         targets=tuple(_symbol(item) for item in targets),
         state=_state(len(targets)),
-        method="import" if targets else "external",
+        method=method,
         path=imported.span.path,
         line=imported.span.start_line,
         detail=local_name,

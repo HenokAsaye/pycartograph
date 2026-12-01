@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from changegraph.graph.builder import build_graph
 from changegraph.parsing import absolute_imports, import_module_names, parse_source
 from changegraph.project import Project
 from changegraph.symbols.resolver import bind_imports, resolve
@@ -114,3 +115,58 @@ def test_resolution_still_works_on_path_names() -> None:
     assert [(item.state, [ref.qualified_name for ref in item.targets]) for item in calls] == [
         ("resolved", ["src.auth.check"]),
     ]
+
+
+def test_importing_a_module_level_constant_points_at_its_module() -> None:
+    models = parse_source("src/pkg/models.py", "EdgeKind = int\n", "pkg.models")
+    app = parse_source("src/pkg/app.py", "from pkg.models import EdgeKind\n", "pkg.app")
+
+    bound = bind_imports((models, app))
+    imports = [r for r in bound.resolutions() if r.kind == "import" and r.detail == "EdgeKind"]
+    resolution = imports[0]
+
+    assert resolution.state == "resolved"
+    assert resolution.method == "module"
+    assert [ref.qualified_name for ref in resolution.targets] == ["pkg.models"]
+    # The constant has no node, so the name stays unbound and calls never
+    # mis-resolve to the module.
+    assert bound.bound("pkg.app", "EdgeKind") == ()
+
+
+def test_a_relative_import_of_a_constant_points_at_the_submodule() -> None:
+    constants = parse_source("src/pkg/constants.py", "WIDTH = 80\n", "pkg.constants")
+    init = parse_source("src/pkg/__init__.py", "from .constants import WIDTH\n", "pkg")
+
+    bound = bind_imports((constants, init))
+    resolution = next(r for r in bound.resolutions() if r.kind == "import" and r.detail == "WIDTH")
+
+    assert resolution.state == "resolved"
+    assert resolution.method == "module"
+    assert [ref.qualified_name for ref in resolution.targets] == ["pkg.constants"]
+
+
+def test_an_external_name_import_stays_unresolved() -> None:
+    app = parse_source("src/pkg/app.py", "from elsewhere import THING\n", "pkg.app")
+
+    bound = bind_imports((app,))
+    resolution = next(r for r in bound.resolutions() if r.kind == "import" and r.detail == "THING")
+
+    assert resolution.state == "unresolved"
+    assert resolution.method == "external"
+    assert resolution.targets == ()
+
+
+def test_the_graph_links_a_constant_import_to_its_module() -> None:
+    constants = parse_source("src/pkg/constants.py", "WIDTH = 80\n", "pkg.constants")
+    app = parse_source("src/pkg/app.py", "from pkg.constants import WIDTH\n", "pkg.app")
+
+    _index, resolutions = resolve((constants, app))
+    graph = build_graph((constants, app), resolutions)
+    edge = next(e for e in graph.edges if e.kind == "IMPORTS" and e.evidence.detail == "WIDTH")
+    target = next(node for node in graph.nodes if node.id == edge.target_id)
+
+    assert edge.evidence.state == "resolved"
+    assert edge.evidence.method == "module"
+    assert target.kind == "module"
+    assert target.qualified_name == "pkg.constants"
+    assert edge.source_id.startswith("pkg.app::module::")
