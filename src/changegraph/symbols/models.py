@@ -26,6 +26,7 @@ class Definition:
     bases: tuple[str, ...] = ()
     keywords: tuple[str, ...] = ()
     is_async: bool = False
+    is_entrypoint: bool = False
 
 
 @dataclass(frozen=True, slots=True)
