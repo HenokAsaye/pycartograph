@@ -205,13 +205,24 @@ def view(
         int,
         typer.Option("--port", help="Port on this machine. The default asks for a free one."),
     ] = 0,
+    root: Annotated[
+        Path | None,
+        typer.Option(
+            "--root",
+            help="Repository folder to read source text from. Only files under it are served.",
+        ),
+    ] = None,
 ) -> None:
     """Open the local page that draws a version 1 graph JSON file."""
 
     if graph is not None and not graph.is_file():
         _fail(f"No graph file at {graph}.")
-    viewer = Viewer(graph, port=port)
+    if root is not None and not root.is_dir():
+        _fail(f"No folder at {root}.")
+    viewer = Viewer(graph, port=port, root=root)
     console.print(f"Drawing at {viewer.url}")
+    if viewer.root is not None:
+        console.print(f"Serving source text from {viewer.root}")
     try:
         viewer.serve()
     except KeyboardInterrupt:
