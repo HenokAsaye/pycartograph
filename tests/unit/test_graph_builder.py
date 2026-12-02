@@ -229,6 +229,36 @@ def test_json_round_trip_keeps_evidence() -> None:
     assert restored.stats().node_count == 2
 
 
+_ENTRY_SOURCE = "def main():\n    pass\n\n\nif __name__ == '__main__':\n    main()\n"
+
+
+def test_an_entry_point_flag_carries_to_the_node_and_round_trips() -> None:
+    extract = parse_source("app.py", _ENTRY_SOURCE)
+    graph = build_graph([extract])
+
+    flagged = {node.id for node in graph.nodes if node.is_entrypoint}
+    assert flagged == {"app::module::app", "app::function::main"}
+    assert from_json(to_json(graph)) == graph
+
+
+def test_the_entry_point_flag_is_omitted_when_false() -> None:
+    extract = parse_source("lib.py", "def helper():\n    pass\n")
+    payload = json.loads(to_json(build_graph([extract])))
+
+    assert all("is_entrypoint" not in node for node in payload["nodes"])
+
+
+def test_a_version_1_file_without_the_flag_still_loads() -> None:
+    extract = parse_source("app.py", _ENTRY_SOURCE)
+    payload = json.loads(to_json(build_graph([extract])))
+    for node in payload["nodes"]:
+        node.pop("is_entrypoint", None)
+
+    restored = from_json(json.dumps(payload))
+
+    assert all(not node.is_entrypoint for node in restored.nodes)
+
+
 def test_json_rejects_a_broken_graph() -> None:
     extract = parse_source("mod.py", "def f():\n    pass\n")
     payload = json.loads(to_json(build_graph([extract])))
