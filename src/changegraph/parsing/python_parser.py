@@ -133,7 +133,8 @@ def parse_source(relative_path: str, text: str, module_name: str | None = None) 
     except RecursionError:
         return _nested_too_deep(relative_path, module_name)
 
-    extractor = _Extractor(relative_path, module_name, text)
+    is_entry_module, entry_names = _entrypoint_signals(relative_path, tree.body)
+    extractor = _Extractor(relative_path, module_name, text, is_entry_module, entry_names)
     try:
         extractor.visit(tree)
     except RecursionError:
@@ -141,11 +142,53 @@ def parse_source(relative_path: str, text: str, module_name: str | None = None) 
     return extractor.result()
 
 
+def _entrypoint_signals(path: str, body: list[ast.stmt]) -> tuple[bool, frozenset[str]]:
+
+    names: set[str] = set()
+    has_guard = False
+    for statement in body:
+        if isinstance(statement, ast.If) and _is_main_guard(statement.test):
+            has_guard = True
+            for inner in ast.walk(statement):
+                if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name):
+                    names.add(inner.func.id)
+    is_main_file = path.replace("\\", "/").rsplit("/", 1)[-1] == "__main__.py"
+    return (has_guard or is_main_file), frozenset(names)
+
+
+def _is_main_guard(test: ast.expr) -> bool:
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1:
+        return False
+    if not isinstance(test.ops[0], ast.Eq):
+        return False
+    left, right = test.left, test.comparators[0]
+    return (_is_name_dunder(left) and _is_main_literal(right)) or (
+        _is_main_literal(left) and _is_name_dunder(right)
+    )
+
+
+def _is_name_dunder(node: ast.expr) -> bool:
+    return isinstance(node, ast.Name) and node.id == "__name__"
+
+
+def _is_main_literal(node: ast.expr) -> bool:
+    return isinstance(node, ast.Constant) and node.value == "__main__"
+
+
 class _Extractor:
-    def __init__(self, path: str, module_name: str, text: str) -> None:
+    def __init__(
+        self,
+        path: str,
+        module_name: str,
+        text: str,
+        is_entry_module: bool = False,
+        entry_names: frozenset[str] = frozenset(),
+    ) -> None:
         self.path = path
         self.module_name = module_name
         self.text = text
+        self.is_entry_module = is_entry_module
+        self.entry_names = entry_names
         self.stack: list[tuple[str, str]] = [("module", module_name)]
         self.definitions: list[Definition] = []
         self.imports: list[ImportRef] = []
@@ -213,6 +256,7 @@ class _Extractor:
                 qualified_name=self.module_name,
                 span=_module_span(self.path, self.text),
                 parent=None,
+                is_entrypoint=self.is_entry_module,
             )
         )
         _queue_nodes(node.body, work)
@@ -268,6 +312,7 @@ class _Extractor:
         parent_kind, parent_name = self.stack[-1]
         kind: DefinitionKind = "method" if parent_kind == "class" else "function"
         qualified_name = self._qualify(node.name)
+        is_entrypoint = parent_kind == "module" and node.name in self.entry_names
         self.definitions.append(
             Definition(
                 kind=kind,
@@ -276,6 +321,7 @@ class _Extractor:
                 span=self._definition_span(node),
                 parent=parent_name,
                 is_async=is_async,
+                is_entrypoint=is_entrypoint,
             )
         )
         self.stack.append((kind, qualified_name))
