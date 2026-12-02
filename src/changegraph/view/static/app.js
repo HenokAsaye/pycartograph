@@ -1,10 +1,11 @@
 "use strict";
-/* Draw version 1 of the graph JSON as a living map.
+/* Draw version 1 of the graph JSON as a tree of the repository.
 
-   CONTAINS edges become nesting. Packages (taken from file paths), modules,
-   classes, functions and methods are bubbles that open into their members.
-   CALLS, IMPORTS and INHERITS edges are lifted to the nearest visible bubble
-   and drawn as currents. Particles move from the dependent to the dependency.
+   CONTAINS edges become the tree. Folders (taken from file paths), modules,
+   classes, functions and methods are nodes that open into their members in
+   the next column, growing left to right from one root. CALLS, IMPORTS and
+   INHERITS edges are lifted to the nearest node on screen and drawn as
+   colored curves pointing from the dependent to the dependency.
 
    "Simulate a change" walks those edges backwards, the way the Python impact
    analysis does: resolved edges give direct and transitive reach, a candidate
@@ -33,11 +34,18 @@ const COLOR = {
   mist: "#8c9bb4",
   sheet: "#0e1726",
   entry: "#ffc24b",
+  root: "#e9eef6",
+  more: "#8c9bb4",
 };
 const FACE = '"Familjen Grotesk", system-ui, sans-serif';
-const BASE_R = { package: 24, module: 16, core: 9, class: 12, function: 8.5, method: 7.5 };
+const COUNT_FONT = `600 11px ${FACE}`;
 const SPEED = { CALLS: 72, IMPORTS: 50, INHERITS: 38 };
-const CURVE = { CALLS: 0.13, IMPORTS: -0.13, INHERITS: 0.24 };
+const ROOT = "@root";
+const ROW = 34;
+const NODE_H = 24;
+const COL_GAP = 64;
+const SHOW_STEP = 40;
+const MOVE = 0.38;
 const VERB = { CALLS: "calls", IMPORTS: "imports", INHERITS: "inherits from" };
 const REL = [
   { label: "Callers", kind: "CALLS", dir: "in" },
@@ -78,21 +86,22 @@ let outIndex = new Map();
 let inIndex = new Map();
 let tree = null;
 let subtreeCache = new Map();
+let nameIndex = new Map();
+let sourceEnabled = false;
+const sourceCache = new Map();
+let sourceTicket = 0;
 
 let expanded = new Set();
+let shown = new Map();
 let rep = new Map();
-let groupOf = new Map();
-let groupParent = new Map();
-let groups = [];
 let bodies = new Map();
-let halos = new Map();
+let order = [];
+let treeLinks = [];
 let edges = [];
 let edgesByBody = new Map();
 let linkEdge = new Map();
 let leaving = [];
 let effects = [];
-let haloTabs = [];
-let heat = 0;
 
 let selected = "";
 let hovered = "";
@@ -125,7 +134,12 @@ if (window.matchMedia("(min-width: 1200px)").matches) {
   $("#toggle-lens").setAttribute("aria-pressed", "true");
 }
 if (document.fonts) {
-  document.fonts.ready.then(() => widths.clear());
+  document.fonts.ready.then(() => {
+    widths.clear();
+    if (tree) {
+      recompute();
+    }
+  });
 }
 
 $("#file").addEventListener("change", (event) => {
@@ -149,6 +163,16 @@ window.addEventListener("drop", (event) => {
     readFile(file);
   }
 });
+
+fetch("/capabilities.json")
+  .then((response) => (response.ok ? response.json() : null))
+  .then((caps) => {
+    sourceEnabled = Boolean(caps && caps.source);
+    if (sourceEnabled && selected) {
+      showDetail(selected);
+    }
+  })
+  .catch(() => {});
 
 fetch("/graph.json")
   .then(async (response) => {
@@ -197,36 +221,19 @@ function load(payload, fileName, ticket) {
   }
   const parents = parentsOf(graph.nodes, graph.edges);
   symbols = new Map(graph.nodes.map((node) => [node.id, node]));
+  nameIndex = buildNameIndex(graph.nodes);
+  sourceCache.clear();
   links = dependencyLinks(graph.nodes, graph.edges);
   indexLinks();
   tree = buildTree(graph.nodes, parents);
   subtreeCache = new Map();
   fileLabel = fileName;
   resetView();
-  recompute();
-  for (let guard = 0; guard < 8 && bodies.size < 7; guard += 1) {
-    const next = [...bodies.values()]
-      .filter((body) => body.kind !== "core" && canExpand(body.treeId))
-      .sort((a, b) => tree.get(b.treeId).size - tree.get(a.treeId).size)[0];
-    if (!next) {
-      break;
-    }
-    expanded.add(next.treeId);
-    recompute();
-  }
-  for (const body of bodies.values()) {
-    const angle = Math.random() * Math.PI * 2;
-    body.x = Math.cos(angle) * 20 * Math.random();
-    body.y = Math.sin(angle) * 20 * Math.random();
-    body.vx = Math.cos(angle) * 6;
-    body.vy = Math.sin(angle) * 6;
-    body.born = now() + Math.random() * 0.25;
-  }
-  heat = 1;
+  autoOpen();
   cam.x = cam.tx = 0;
   cam.y = cam.ty = 0;
   cam.k = cam.tk = 1;
-  cam.fit = { until: now() + 2.4, ids: null, zoomIn: true };
+  cam.fit = { until: now() + 1.2, ids: null, zoomIn: true };
 
   const files = [...symbols.values()].filter((node) => node.kind === "module").length;
   $("#counts").innerHTML = "";
@@ -261,8 +268,11 @@ function load(payload, fileName, ticket) {
 
 function resetView() {
   expanded = new Set();
+  shown = new Map();
   bodies = new Map();
-  halos = new Map();
+  rep = new Map();
+  order = [];
+  treeLinks = [];
   leaving = [];
   effects = [];
   selected = "";
@@ -278,9 +288,29 @@ function resetView() {
   trails = [];
 }
 
+function buildNameIndex(nodes) {
+  const index = new Map();
+  for (const node of nodes) {
+    const qualified = typeof node.qualified_name === "string" ? node.qualified_name : "";
+    const bare = qualified.includes(".") ? qualified.slice(qualified.lastIndexOf(".") + 1) : qualified;
+    if (!bare) {
+      continue;
+    }
+    const seen = index.get(bare);
+    if (seen) {
+      seen.push(node.id);
+    } else {
+      index.set(bare, [node.id]);
+    }
+  }
+  return index;
+}
+
 function showMessage(text, failed) {
   tree = null;
   symbols = new Map();
+  nameIndex = new Map();
+  sourceCache.clear();
   links = [];
   resetView();
   edges = [];
@@ -420,15 +450,6 @@ function subtree(id) {
   return out;
 }
 
-function radiusOf(id) {
-  const item = tree.get(id);
-  const base = BASE_R[item.kind] ?? 9;
-  if (item.children.length === 0) {
-    return base;
-  }
-  return Math.min(base + Math.sqrt(item.size) * (item.kind === "package" ? 2.6 : 1.9), 78);
-}
-
 function nameOf(id) {
   const item = tree && tree.get(id);
   return item ? item.name : id;
@@ -436,137 +457,181 @@ function nameOf(id) {
 
 /* ---------- Visible state ---------- */
 
-function recompute() {
+/* The repository is a tree that grows left to right from one root. An open
+   node lists its members in the next column. A closed node stands in for
+   everything inside it, so CALLS, IMPORTS and INHERITS links that touch a
+   hidden member are drawn to the nearest node still on screen. */
+
+function nodeFont(kind) {
+  if (kind === "root") {
+    return `600 14px ${FACE}`;
+  }
+  if (kind === "package") {
+    return `600 13px ${FACE}`;
+  }
+  if (kind === "module") {
+    return `600 12.5px ${FACE}`;
+  }
+  return `400 12px ${FACE}`;
+}
+
+// Rebuild what is on screen. The node that `anchor` maps to keeps its place,
+// so the tree reflows around whatever the user just opened or closed.
+function recompute(anchor) {
+  const pinned = bodies.get(anchor !== undefined ? rep.get(anchor) ?? ROOT : ROOT);
+  const pin = pinned ? { id: pinned.id, x: pinned.tx, y: pinned.ty } : null;
   const visible = [];
   rep = new Map();
-  groupOf = new Map();
-  groupParent = new Map();
-  groups = [];
-  const assign = (id, body) => {
-    rep.set(id, body);
-    for (const child of tree.get(id).children) {
-      assign(child, body);
+  treeLinks = [];
+  const hide = (children, target) => {
+    for (const child of children) {
+      rep.set(child, target);
+      hide(tree.get(child).children, target);
     }
   };
-  const walk = (id, level) => {
-    for (const child of tree.get(id).children) {
-      const item = tree.get(child);
-      if (expanded.has(child) && item.children.length > 0) {
-        groups.push({ id: child, depth: level });
-        groupParent.set(child, id);
-        if (item.symbol && ((outIndex.get(child) ?? []).length || (inIndex.get(child) ?? []).length)) {
-          const core = `core:${child}`;
-          visible.push(core);
-          rep.set(child, core);
-          groupOf.set(core, child);
-        }
-        walk(child, level + 1);
-      } else {
-        visible.push(child);
-        groupOf.set(child, id);
-        assign(child, child);
-      }
+  const visit = (treeId, level, parent) => {
+    const id = treeId === "" ? ROOT : treeId;
+    const item = tree.get(treeId);
+    visible.push({ id, treeId, level, parent, kind: treeId === "" ? "root" : item.kind, hidden: 0 });
+    rep.set(treeId, id);
+    if (parent) {
+      treeLinks.push([parent, id]);
+    }
+    if (treeId !== "" && !expanded.has(treeId)) {
+      hide(item.children, id);
+      return;
+    }
+    const limit = shown.get(treeId) ?? SHOW_STEP;
+    for (const child of item.children.slice(0, limit)) {
+      visit(child, level + 1, id);
+    }
+    if (item.children.length > limit) {
+      const more = `more:${treeId}`;
+      const hidden = item.children.length - limit;
+      visible.push({ id: more, treeId, level: level + 1, parent: id, kind: "more", hidden });
+      treeLinks.push([id, more]);
+      hide(item.children.slice(limit), more);
     }
   };
-  walk("", 0);
+  visit("", 0, null);
 
-  const created = [];
-  for (const id of visible) {
-    if (!bodies.has(id)) {
-      created.push(makeBody(id));
-    }
-  }
-  for (const group of groups) {
-    if (!halos.has(group.id)) {
-      let old = bodies.get(group.id);
-      for (let cursor = group.id; !old && cursor; cursor = tree.get(cursor)?.parent) {
-        old = bodies.get(cursor) || halos.get(cursor);
-      }
-      halos.set(group.id, { x: old ? old.x : 0, y: old ? old.y : 0, r: old ? old.r : 10 });
-    }
-  }
-  const open = new Set(groups.map((group) => group.id));
-  for (const id of [...halos.keys()]) {
-    if (!open.has(id)) {
-      halos.delete(id);
-    }
-  }
-  const keep = new Set(visible);
+  const keep = new Set(visible.map((entry) => entry.id));
   for (const [id, body] of bodies) {
     if (!keep.has(id)) {
-      if (!body.absorbing) {
-        leaving.push({ x: body.x, y: body.y, r: body.r, kind: body.kind, t0: now(), mode: "burst" });
+      if (!reduceMotion.matches) {
+        leaving.push({ body, t0: now(), to: rep.get(body.treeId) ?? ROOT });
       }
       bodies.delete(id);
     }
   }
-  for (const body of created) {
-    bodies.set(body.id, body);
+  const fresh = new Set();
+  for (const entry of visible) {
+    let body = bodies.get(entry.id);
+    if (!body) {
+      body = { id: entry.id, treeId: entry.treeId, kind: entry.kind, x: 0, y: 0, fx: 0, fy: 0, tx: 0, ty: 0, t0: null, w: 80, glow: 1, seed: Math.random() };
+      bodies.set(entry.id, body);
+      fresh.add(entry.id);
+    }
+    body.level = entry.level;
+    body.parent = entry.parent;
+    body.hidden = entry.hidden;
   }
+  layoutTree(visible);
+  const moved = pin && bodies.get(pin.id);
+  const root = bodies.get(ROOT);
+  const dx = moved ? pin.x - moved.tx : -root.tx;
+  const dy = moved ? pin.y - moved.ty : -root.ty;
+  for (const body of bodies.values()) {
+    body.tx += dx;
+    body.ty += dy;
+  }
+  const t = now();
+  for (const entry of visible) {
+    const body = bodies.get(entry.id);
+    if (fresh.has(entry.id)) {
+      const from = entry.parent ? bodies.get(entry.parent) : null;
+      body.x = from ? from.x : body.tx;
+      body.y = from ? from.y : body.ty;
+    }
+    if (reduceMotion.matches) {
+      body.x = body.tx;
+      body.y = body.ty;
+      body.t0 = null;
+    } else {
+      body.fx = body.x;
+      body.fy = body.y;
+      body.t0 = t;
+    }
+  }
+  order = visible.map((entry) => entry.id);
   rebuildEdges();
   if (impact) {
     mapImpact();
   }
   refreshFocus();
-  heat = Math.max(heat, 0.7);
+}
+
+// Columns are as wide as their widest node. A parent sits level with the
+// middle of its children; a closed node takes one row.
+function layoutTree(visible) {
+  const columns = [];
+  const kids = new Map();
+  for (const entry of visible) {
+    const body = bodies.get(entry.id);
+    body.name = labelFor(entry);
+    body.toggle = entry.kind === "root" || entry.kind === "more" || !canExpand(entry.treeId)
+      ? null
+      : expanded.has(entry.treeId) ? "open" : "closed";
+    body.count = body.toggle ? String(tree.get(entry.treeId).children.length) : "";
+    body.toggleW = body.toggle ? measure(body.count, COUNT_FONT) + 26 : 0;
+    body.w = Math.ceil(measure(body.name, nodeFont(body.kind)) + 34 + body.toggleW);
+    columns[entry.level] = Math.max(columns[entry.level] ?? 0, body.w);
+    if (entry.parent) {
+      const list = kids.get(entry.parent) ?? [];
+      list.push(entry.id);
+      kids.set(entry.parent, list);
+    }
+  }
+  const left = [0];
+  for (let level = 1; level < columns.length; level += 1) {
+    left[level] = left[level - 1] + columns[level - 1] + COL_GAP;
+  }
+  let row = 0;
+  const place = (id) => {
+    const body = bodies.get(id);
+    body.tx = left[body.level];
+    const list = kids.get(id);
+    if (!list) {
+      body.ty = row * ROW;
+      row += 1;
+      return;
+    }
+    for (const child of list) {
+      place(child);
+    }
+    body.ty = (bodies.get(list[0]).ty + bodies.get(list[list.length - 1]).ty) / 2;
+  };
+  place(ROOT);
+}
+
+function labelFor(entry) {
+  if (entry.kind === "root") {
+    return "Repository";
+  }
+  if (entry.kind === "more") {
+    return `${entry.hidden} more`;
+  }
+  const name = tree.get(entry.treeId).name;
+  return name.length > 48 ? `${name.slice(0, 46)}…` : name;
+}
+
+function isNode(body) {
+  return body.kind !== "root" && body.kind !== "more";
 }
 
 function bodyFor(id) {
   const key = rep.get(id);
   return key ? bodies.get(key) : null;
-}
-
-function makeBody(id) {
-  const core = id.startsWith("core:");
-  const treeId = core ? id.slice(5) : id;
-  const item = tree.get(treeId);
-  let origin = null;
-  let spread = 60;
-  let burst = 1;
-  for (let cursor = treeId; cursor !== null && cursor !== undefined && cursor !== ""; cursor = tree.get(cursor)?.parent) {
-    if (bodies.has(cursor)) {
-      origin = bodies.get(cursor);
-      spread = origin.r * 0.5;
-      burst = 5;
-      break;
-    }
-    if (halos.has(cursor) && cursor !== treeId) {
-      origin = halos.get(cursor);
-      spread = origin.r * 0.4;
-      burst = 3;
-      break;
-    }
-  }
-  if (!origin && halos.has(treeId)) {
-    origin = halos.get(treeId);
-    spread = 0;
-    burst = 0;
-  }
-  const angle = Math.random() * Math.PI * 2;
-  const reach = Math.random() * spread;
-  const kind = core ? "core" : item.kind;
-  const preview = [];
-  if (!core) {
-    for (const child of item.children.slice(0, 7)) {
-      preview.push(tree.get(child).kind);
-    }
-  }
-  return {
-    id,
-    treeId,
-    kind,
-    r: core ? BASE_R.core : radiusOf(treeId),
-    x: (origin ? origin.x : 0) + Math.cos(angle) * reach,
-    y: (origin ? origin.y : 0) + Math.sin(angle) * reach,
-    vx: Math.cos(angle) * burst * (0.6 + Math.random()),
-    vy: Math.sin(angle) * burst * (0.6 + Math.random()),
-    born: now(),
-    fixed: false,
-    pinned: false,
-    glow: 1,
-    preview,
-    seed: Math.random(),
-  };
 }
 
 function rebuildEdges() {
@@ -625,14 +690,10 @@ function expand(id, quiet) {
   if (!canExpand(id) || expanded.has(id)) {
     return;
   }
-  const body = bodies.get(id);
   expanded.add(id);
-  recompute();
-  if (body) {
-    ripple(body.x, body.y, COLOR[body.kind], body.r, body.r * 3.2, 0.7);
-  }
+  recompute(id);
   if (!quiet) {
-    cam.fit = { until: now() + 1.1, ids: new Set([...bodies.values()].filter((item) => isWithin(item.treeId, id)).map((item) => item.id)), zoomIn: false };
+    keepInView(id, true);
     announce(`${nameOf(id)} open. ${tree.get(id).children.length} members.`);
   }
 }
@@ -641,93 +702,158 @@ function collapse(id) {
   if (!expanded.has(id)) {
     return;
   }
-  const halo = halos.get(id);
-  const center = halo ? { x: halo.x, y: halo.y } : { x: 0, y: 0 };
-  for (const body of bodies.values()) {
-    if (isWithin(body.treeId, id)) {
-      body.absorbing = true;
-      leaving.push({ x: body.x, y: body.y, r: body.r, kind: body.kind, t0: now(), mode: "absorb", tx: center.x, ty: center.y });
-    }
-  }
   for (const open of [...expanded]) {
     if (isWithin(open, id)) {
       expanded.delete(open);
     }
   }
-  recompute();
-  const body = bodies.get(id);
-  if (body) {
-    body.x = center.x;
-    body.y = center.y;
-    body.vx = 0;
-    body.vy = 0;
-    body.born = now() + 0.12;
-  }
-  if (halo) {
-    ripple(center.x, center.y, COLOR[tree.get(id).kind], halo.r, body ? body.r : 4, 0.5);
-  }
+  recompute(id);
   announce(`${nameOf(id)} closed.`);
+}
+
+function toggle(id) {
+  if (expanded.has(id)) {
+    collapse(id);
+  } else {
+    expand(id);
+  }
+}
+
+function showMore(treeId) {
+  const children = tree.get(treeId).children;
+  const limit = shown.get(treeId) ?? SHOW_STEP;
+  shown.set(treeId, limit + SHOW_STEP);
+  recompute(children[limit - 1]);
+  announce(`Showing ${Math.min(children.length, limit + SHOW_STEP)} of ${children.length} in ${nameOf(treeId)}.`);
+}
+
+function openAll(id) {
+  const stack = [id];
+  let added = 0;
+  while (stack.length > 0 && added < 400) {
+    const current = stack.pop();
+    if (canExpand(current)) {
+      expanded.add(current);
+      added += tree.get(current).children.length;
+      stack.push(...tree.get(current).children);
+    }
+  }
+  recompute(id);
+  keepInView(id, true);
+  announce(`${nameOf(id)} opened all the way down.`);
 }
 
 function expandLevel() {
   if (!tree) {
     return;
   }
-  const open = [...bodies.values()].filter((body) => body.kind !== "core" && canExpand(body.treeId));
-  if (open.length === 0) {
+  const closed = [...bodies.values()].filter((body) => isNode(body) && canExpand(body.treeId) && !expanded.has(body.treeId));
+  if (closed.length === 0) {
     return;
   }
-  for (const body of open) {
+  for (const body of closed) {
     expanded.add(body.treeId);
-    ripple(body.x, body.y, COLOR[body.kind], body.r, body.r * 2.6, 0.7);
   }
-  recompute();
-  cam.fit = { until: now() + 1.6, ids: null, zoomIn: false };
+  recompute(selected || undefined);
+  cam.fit = { until: now() + 1, ids: null, zoomIn: false };
+  announce(`Opened ${closed.length} ${closed.length === 1 ? "node" : "nodes"} one level.`);
 }
 
 function collapseAll() {
   if (!tree) {
     return;
   }
-  const top = groups.filter((group) => group.depth === 0).map((group) => group.id);
-  for (const id of top) {
-    collapse(id);
+  expanded = new Set();
+  shown = new Map();
+  recompute();
+  cam.fit = { until: now() + 1, ids: null, zoomIn: true };
+  announce("Closed everything back to the top level.");
+}
+
+// Open every closed ancestor of `id` and page far enough through long
+// member lists that `id` itself is on screen. True when anything changed.
+function openPath(id) {
+  let changed = false;
+  let child = id;
+  for (const ancestor of [...ancestorsOf(id).reverse(), ""]) {
+    if (ancestor !== "" && !expanded.has(ancestor)) {
+      expanded.add(ancestor);
+      changed = true;
+    }
+    const index = tree.get(ancestor).children.indexOf(child);
+    if (index >= (shown.get(ancestor) ?? SHOW_STEP)) {
+      shown.set(ancestor, Math.ceil((index + 1) / SHOW_STEP) * SHOW_STEP);
+      changed = true;
+    }
+    child = ancestor;
   }
-  cam.fit = { until: now() + 1.4, ids: null, zoomIn: true };
+  return changed;
 }
 
 function reveal(id) {
   if (!tree || !tree.has(id)) {
     return;
   }
-  const closed = ancestorsOf(id).filter((ancestor) => ancestor !== "" && !expanded.has(ancestor));
-  if (closed.length === 0) {
-    return;
-  }
-  const from = bodyFor(id);
-  for (const ancestor of closed) {
-    expanded.add(ancestor);
-  }
-  recompute();
-  if (from) {
-    ripple(from.x, from.y, COLOR[from.kind], from.r, from.r * 3, 0.7);
+  if (openPath(id)) {
+    recompute(id);
   }
 }
 
 function revealMany(ids) {
   let changed = false;
   for (const id of ids) {
-    for (const ancestor of ancestorsOf(id)) {
-      if (ancestor !== "" && !expanded.has(ancestor)) {
-        expanded.add(ancestor);
-        changed = true;
-      }
+    if (tree.has(id) && openPath(id)) {
+      changed = true;
     }
   }
   if (changed) {
-    recompute();
+    recompute(selected || undefined);
   }
   return changed;
+}
+
+// Move the camera only when the node (and, if asked, its members) would be
+// off screen. Never zoom out so far that names become unreadable.
+function keepInView(id, withChildren) {
+  const body = bodyFor(id);
+  if (!body) {
+    return;
+  }
+  const ids = new Set([body.id]);
+  if (withChildren) {
+    for (const [from, to] of treeLinks) {
+      if (from === body.id) {
+        ids.add(to);
+      }
+    }
+  }
+  const box = bounds(ids);
+  if (!box) {
+    return;
+  }
+  const free = freeArea();
+  const a = toScreen(box.x1, box.y1);
+  const b = toScreen(box.x2, box.y2);
+  if (a.x < free.x1 || b.x > free.x2 || a.y < free.y1 || b.y > free.y2) {
+    cam.fit = { until: now() + 0.9, ids, zoomIn: false, floor: 0.55 };
+  }
+}
+
+// Start with the folder structure open, files closed: a map of the repository
+// small enough to read, which the user then opens where they need.
+function autoOpen() {
+  recompute();
+  const queue = [...tree.get("").children];
+  while (queue.length > 0 && bodies.size < 24) {
+    const id = queue.shift();
+    const item = tree.get(id);
+    if (item.kind !== "package" || item.children.length === 0 || bodies.size + Math.min(item.children.length, SHOW_STEP) > 32) {
+      continue;
+    }
+    expanded.add(id);
+    recompute();
+    queue.push(...item.children);
+  }
 }
 
 /* ---------- Entry points ---------- */
@@ -749,12 +875,11 @@ function goToEntryPoints() {
   // the entry module when only a module is flagged.
   const functions = ids.filter((id) => (symbols.get(id)?.kind ?? "module") !== "module");
   const primary = functions[0] ?? ids[0];
-  revealMany(ids);
-  select(primary);
-  const live = ids.map((id) => bodyFor(id)).filter(Boolean).map((body) => body.id);
-  if (live.length) {
-    cam.fit = { until: now() + 1.6, ids: new Set(live), zoomIn: true };
-  }
+  // Bring every entry file into view (each carries the gold marker) without
+  // opening them all, then open and center only the primary entry point.
+  const files = ids.map((id) => (symbols.get(id)?.kind === "module" ? id : tree.get(id)?.parent)).filter(Boolean);
+  revealMany(files);
+  focusOn(primary);
   announce(`${ids.length} entry ${ids.length === 1 ? "point" : "points"}. Starting at ${nameOf(primary)}.`);
 }
 
@@ -771,10 +896,7 @@ function focusOn(id) {
     cam.follow = body.id;
     cam.followUntil = now() + 1.4;
     cam.fit = null;
-    cam.tk = Math.min(2.4, Math.max(cam.tk, 18 / body.r));
-  } else if (halos.has(id)) {
-    const ids = new Set([...bodies.values()].filter((item) => isWithin(item.treeId, id)).map((item) => item.id));
-    cam.fit = { until: now() + 1, ids, zoomIn: true };
+    cam.tk = Math.max(cam.tk, 0.9);
   }
 }
 
@@ -801,7 +923,7 @@ function anchorBody() {
   if (hovered) {
     return hovered;
   }
-  if (!selected || halos.has(selected)) {
+  if (!selected) {
     return "";
   }
   const body = bodyFor(selected);
@@ -819,19 +941,20 @@ function refreshFocus() {
   }
   const anchor = anchorBody();
   if (!anchor) {
-    if (selected && halos.has(selected)) {
-      focusBodies = new Set([...bodies.values()].filter((body) => isWithin(body.treeId, selected)).map((body) => body.id));
-      focusEdges = new Set(edges.filter((edge) => focusBodies.has(edge.a) || focusBodies.has(edge.b)).map((edge) => edge.key));
-      for (const edge of edges) {
-        if (focusEdges.has(edge.key)) {
-          focusBodies.add(edge.a);
-          focusBodies.add(edge.b);
-        }
+    return;
+  }
+  const hovering = anchor === hovered;
+  if (!hovering && anchor === selected && expanded.has(selected)) {
+    focusBodies = new Set([...bodies.values()].filter((body) => isWithin(body.treeId, selected)).map((body) => body.id));
+    focusEdges = new Set(edges.filter((edge) => focusBodies.has(edge.a) || focusBodies.has(edge.b)).map((edge) => edge.key));
+    for (const edge of edges) {
+      if (focusEdges.has(edge.key)) {
+        focusBodies.add(edge.a);
+        focusBodies.add(edge.b);
       }
     }
     return;
   }
-  const hovering = anchor === hovered;
   const way = hovering ? "both" : direction;
   const steps = hovering ? 1 : depth;
   focusBodies = new Set([anchor]);
@@ -861,7 +984,7 @@ function refreshFocus() {
   }
   if (!hovering && filters.states.has("unresolved")) {
     const body = bodies.get(anchor);
-    const own = body.kind === "core" ? [body.treeId] : [...subtree(body.treeId)];
+    const own = body && isNode(body) ? [...subtree(body.treeId)] : [];
     const seen = new Set();
     for (const id of own) {
       for (const link of outIndex.get(id) ?? []) {
@@ -964,7 +1087,7 @@ function startImpact(run) {
   const origins = [...bodyHits.entries()].filter(([, hit]) => hit.hop === 0).map(([id]) => bodies.get(id)).filter(Boolean);
   for (const body of origins) {
     for (let ring = 0; ring < 3; ring += 1) {
-      effects.push({ x: body.x, y: body.y, color: COLOR.changed, from: body.r, to: body.r * 5, t0: now() + ring * 0.2, dur: 1.1, width: 2.5 });
+      pulse(body.id, COLOR.changed, ring * 0.2, 1.1, 22, 2.5);
     }
   }
   const involved = new Set(bodyHits.keys());
@@ -1043,9 +1166,8 @@ function updateImpact() {
   for (const [id, hit] of bodyHits) {
     if (hop >= hit.hop && !impact.lit.has(id)) {
       impact.lit.add(id);
-      const body = bodies.get(id);
-      if (body && motionOn) {
-        effects.push({ x: body.x, y: body.y, color: COLOR[hit.cls], from: body.r, to: body.r * 2.6 + 10, t0: now(), dur: 0.8, width: 2 });
+      if (bodies.has(id)) {
+        pulse(id, COLOR[hit.cls]);
       }
     }
   }
@@ -1135,210 +1257,22 @@ function whySentence(id) {
   return parts;
 }
 
-/* ---------- Physics ---------- */
+/* ---------- Motion ---------- */
 
-function tick() {
-  if (heat < 0.004 || bodies.size === 0) {
-    return;
-  }
-  const list = [...bodies.values()];
-  const count = list.length;
-  const centers = new Map();
-  const members = new Map();
-  const chainOf = new Map();
-  for (const body of list) {
-    const chain = [];
-    let group = groupOf.get(body.id);
-    while (group !== undefined) {
-      chain.push(group);
-      let center = centers.get(group);
-      if (!center) {
-        center = { x: 0, y: 0, n: 0 };
-        centers.set(group, center);
-        members.set(group, []);
-      }
-      center.x += body.x;
-      center.y += body.y;
-      center.n += 1;
-      members.get(group).push(body);
-      if (group === "") {
-        break;
-      }
-      group = groupParent.get(group);
-    }
-    chainOf.set(body.id, chain);
-  }
-  for (const center of centers.values()) {
-    center.x /= center.n;
-    center.y /= center.n;
-  }
-  const h = heat;
-  for (let i = 0; i < count; i += 1) {
-    const p = list[i];
-    const pg = groupOf.get(p.id);
-    for (let j = i + 1; j < count; j += 1) {
-      const q = list[j];
-      let dx = q.x - p.x;
-      let dy = q.y - p.y;
-      let d2 = dx * dx + dy * dy;
-      if (d2 < 0.01) {
-        dx = Math.random() - 0.5;
-        dy = Math.random() - 0.5;
-        d2 = dx * dx + dy * dy;
-      }
-      const same = pg === groupOf.get(q.id);
-      if (d2 > (same ? 360000 : 6400)) {
-        continue;
-      }
-      const d = Math.sqrt(d2);
-      let push = same ? (((p.r + 10) * (q.r + 10) * 1.1) / d2) * h : 0;
-      const gap = p.r + q.r + (same ? 10 : 18) - d;
-      if (gap > 0) {
-        push += gap * 0.35;
-      }
-      const ux = dx / d;
-      const uy = dy / d;
-      const pw = q.r / (p.r + q.r);
-      const qw = 1 - pw;
-      p.vx -= ux * push * pw;
-      p.vy -= uy * push * pw;
-      q.vx += ux * push * qw;
-      q.vy += uy * push * qw;
-    }
-  }
-  for (const edge of edges) {
-    const p = bodies.get(edge.a);
-    const q = bodies.get(edge.b);
-    if (!p || !q) {
-      continue;
-    }
-    const dx = q.x - p.x;
-    const dy = q.y - p.y;
-    const d = Math.hypot(dx, dy) || 1;
-    const same = groupOf.get(p.id) === groupOf.get(q.id);
-    const strength = (same ? 0.018 : 0.0025) * Math.min(3, 1 + Math.log2(edge.count)) * h;
-    const pull = (d - (p.r + q.r + 70)) * strength;
-    p.vx += (dx / d) * pull;
-    p.vy += (dy / d) * pull;
-    q.vx -= (dx / d) * pull;
-    q.vy -= (dy / d) * pull;
-  }
-  for (const body of list) {
-    const chain = chainOf.get(body.id);
-    chain.forEach((group, level) => {
-      const center = centers.get(group);
-      const strength = group === "" ? 0.008 : 0.07 / (level + 1);
-      body.vx += (center.x - body.x) * strength * h;
-      body.vy += (center.y - body.y) * strength * h;
-    });
-  }
-  separateHalos(members);
-  for (const body of list) {
-    if (body.fixed || body.pinned) {
-      body.vx = 0;
-      body.vy = 0;
-      continue;
-    }
-    body.vx *= 0.58;
-    body.vy *= 0.58;
-    const speed = Math.hypot(body.vx, body.vy);
-    if (speed > 40) {
-      body.vx *= 40 / speed;
-      body.vy *= 40 / speed;
-    }
-    body.x += body.vx;
-    body.y += body.vy;
-  }
-  heat *= 0.988;
-}
-
-function separateHalos(members) {
-  const siblings = new Map();
-  for (const group of groups) {
-    const parent = groupParent.get(group.id);
-    const list = siblings.get(parent) ?? [];
-    list.push(group.id);
-    siblings.set(parent, list);
-  }
-  for (const [parent, ids] of siblings) {
-    for (let i = 0; i < ids.length; i += 1) {
-      const a = halos.get(ids[i]);
-      for (let j = i + 1; j < ids.length; j += 1) {
-        const b = halos.get(ids[j]);
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const d = Math.hypot(dx, dy) || 1;
-        const overlap = a.r + b.r + 28 - d;
-        if (overlap > 0) {
-          const force = Math.min(overlap, 120) * 0.1;
-          nudge(members.get(ids[i]), (-dx / d) * force, (-dy / d) * force);
-          nudge(members.get(ids[j]), (dx / d) * force, (dy / d) * force);
-        }
-      }
-      for (const body of members.get(parent) ?? []) {
-        if (groupOf.get(body.id) !== parent) {
-          continue;
-        }
-        const dx = body.x - a.x;
-        const dy = body.y - a.y;
-        const d = Math.hypot(dx, dy) || 1;
-        const overlap = a.r + body.r + 22 - d;
-        if (overlap > 0) {
-          const force = Math.min(overlap, 120);
-          body.vx += (dx / d) * force * 0.16;
-          body.vy += (dy / d) * force * 0.16;
-          nudge(members.get(ids[i]), (-dx / d) * force * 0.03, (-dy / d) * force * 0.03);
-        }
-      }
-    }
-  }
-}
-
-function nudge(list, dx, dy = 0) {
-  if (!list) {
-    return;
-  }
-  for (const body of list) {
-    body.vx += dx;
-    body.vy += dy;
-  }
-}
-
-function updateHalos() {
-  const ordered = [...groups].sort((a, b) => b.depth - a.depth);
-  const extent = new Map();
+// After a change every node slides to its new place once, then holds still.
+function animate() {
+  const t = now();
   for (const body of bodies.values()) {
-    const group = groupOf.get(body.id);
-    const list = extent.get(group) ?? [];
-    list.push({ x: body.x, y: body.y, r: body.r });
-    extent.set(group, list);
-  }
-  for (const group of ordered) {
-    const list = extent.get(group.id) ?? [];
-    const halo = halos.get(group.id);
-    if (list.length === 0 || !halo) {
+    if (body.t0 === null) {
       continue;
     }
-    let x = 0;
-    let y = 0;
-    for (const item of list) {
-      x += item.x;
-      y += item.y;
+    const p = clamp((t - body.t0) / MOVE, 0, 1);
+    const e = 1 - Math.pow(1 - p, 3);
+    body.x = body.fx + (body.tx - body.fx) * e;
+    body.y = body.fy + (body.ty - body.fy) * e;
+    if (p >= 1) {
+      body.t0 = null;
     }
-    x /= list.length;
-    y /= list.length;
-    let r = 0;
-    for (const item of list) {
-      r = Math.max(r, Math.hypot(item.x - x, item.y - y) + item.r);
-    }
-    r += 16;
-    halo.x += (x - halo.x) * 0.3;
-    halo.y += (y - halo.y) * 0.3;
-    halo.r += (r - halo.r) * 0.25;
-    const parent = groupParent.get(group.id);
-    const up = extent.get(parent) ?? [];
-    up.push({ x: halo.x, y: halo.y, r: halo.r });
-    extent.set(parent, up);
   }
 }
 
@@ -1350,8 +1284,12 @@ function updateCamera(dt) {
     const box = bounds(cam.fit.hits ? new Set(bodyHits.keys()) : cam.fit.ids);
     if (box) {
       const free = freeArea();
-      const k = clamp(Math.min((free.x2 - free.x1 - 60) / Math.max(box.w, 1), (free.y2 - free.y1 - 40) / Math.max(box.h, 1)), 0.05, 2.2);
-      cam.tk = cam.fit.zoomIn ? k : Math.min(cam.tk, k);
+      let k = clamp(Math.min((free.x2 - free.x1 - 60) / Math.max(box.w, 1), (free.y2 - free.y1 - 40) / Math.max(box.h, 1)), 0.05, 1.4);
+      k = cam.fit.zoomIn ? k : Math.min(cam.tk, k);
+      if (cam.fit.floor) {
+        k = Math.max(k, Math.min(cam.fit.floor, cam.tk));
+      }
+      cam.tk = k;
       cam.tx = (box.x1 + box.x2) / 2 - ((free.x1 + free.x2) / 2 - W / 2) / cam.tk;
       cam.ty = (box.y1 + box.y2) / 2 - ((free.y1 + free.y2) / 2 - H / 2) / cam.tk;
     }
@@ -1362,8 +1300,8 @@ function updateCamera(dt) {
     const body = bodies.get(cam.follow);
     if (body) {
       const free = freeArea();
-      cam.tx = body.x - ((free.x1 + free.x2) / 2 - W / 2) / cam.tk;
-      cam.ty = body.y - ((free.y1 + free.y2) / 2 - H / 2) / cam.tk;
+      cam.tx = body.tx + body.w / 2 - ((free.x1 + free.x2) / 2 - W / 2) / cam.tk;
+      cam.ty = body.ty - ((free.y1 + free.y2) / 2 - H / 2) / cam.tk;
     }
   } else {
     cam.follow = "";
@@ -1374,26 +1312,21 @@ function updateCamera(dt) {
   cam.k += (cam.tk - cam.k) * ease;
 }
 
+// Bounds use where nodes are going, not where they are mid-slide, so a fit
+// started during a reflow lands on the final layout.
 function bounds(ids) {
   let x1 = Infinity;
   let y1 = Infinity;
   let x2 = -Infinity;
   let y2 = -Infinity;
-  const take = (x, y, r) => {
-    x1 = Math.min(x1, x - r);
-    y1 = Math.min(y1, y - r);
-    x2 = Math.max(x2, x + r);
-    y2 = Math.max(y2, y + r);
-  };
   for (const body of bodies.values()) {
-    if (!ids || ids.has(body.id)) {
-      take(body.x, body.y, body.r + 30);
+    if (ids && !ids.has(body.id)) {
+      continue;
     }
-  }
-  if (!ids) {
-    for (const halo of halos.values()) {
-      take(halo.x, halo.y, halo.r + 20);
-    }
+    x1 = Math.min(x1, body.tx - 16);
+    y1 = Math.min(y1, body.ty - NODE_H / 2 - 12);
+    x2 = Math.max(x2, body.tx + body.w + 16);
+    y2 = Math.max(y2, body.ty + NODE_H / 2 + 12);
   }
   if (x1 === Infinity) {
     return null;
@@ -1405,9 +1338,9 @@ function bounds(ids) {
 function freeArea() {
   const area = { x1: 0, y1: 72, x2: W, y2: H - 80 };
   if (W > 900) {
-    const lens = $("#lens");
-    if (lens.offsetParent !== null) {
-      area.x1 = lens.getBoundingClientRect().right;
+    const lensPanel = $("#lens");
+    if (visiblePanel(lensPanel)) {
+      area.x1 = lensPanel.getBoundingClientRect().right;
     }
     if (!inspector.hidden) {
       area.x2 = inspector.getBoundingClientRect().left;
@@ -1441,6 +1374,12 @@ function toScreen(x, y) {
   return { x: (x - cam.x) * cam.k + W / 2, y: (y - cam.y) * cam.k + H / 2 };
 }
 
+function viewRect(margin) {
+  const a = toWorld(-margin, -margin);
+  const b = toWorld(W + margin, H + margin);
+  return { x1: a.x, y1: a.y, x2: b.x, y2: b.y };
+}
+
 /* ---------- Frame ---------- */
 
 let lastFrame = performance.now();
@@ -1450,15 +1389,87 @@ function frame(time) {
   const dt = Math.min(0.05, (time - lastFrame) / 1000);
   lastFrame = time;
   if (tree) {
-    tick();
-    updateHalos();
+    animate();
     updateCamera(dt);
     updateImpact();
     updateEmphasis(dt);
   }
   render();
+  placeGrips();
   requestAnimationFrame(frame);
 }
+
+/* ---------- Resizable panels ---------- */
+
+const lens = $("#lens");
+const lensGrip = $("#lens-grip");
+const inspectorGrip = $("#inspector-grip");
+
+function visiblePanel(panel) {
+  return !panel.hidden && getComputedStyle(panel).display !== "none";
+}
+
+function placeGrips() {
+  placeGrip(lensGrip, lens, "right");
+  placeGrip(inspectorGrip, inspector, "left");
+}
+
+function placeGrip(grip, panel, edge) {
+  if (!visiblePanel(panel)) {
+    grip.hidden = true;
+    return;
+  }
+  const box = panel.getBoundingClientRect();
+  grip.hidden = false;
+  grip.style.top = `${box.top}px`;
+  grip.style.height = `${box.height}px`;
+  grip.style.left = `${(edge === "right" ? box.right : box.left) - 5}px`;
+}
+
+function restorePanelWidths() {
+  const saved = (key) => {
+    const value = Number(localStorage.getItem(key));
+    return Number.isFinite(value) && value > 0 ? value : null;
+  };
+  const lensW = saved("cg-lens-w");
+  const inspectorW = saved("cg-inspector-w");
+  if (lensW) {
+    document.documentElement.style.setProperty("--lens-w", `${lensW}px`);
+  }
+  if (inspectorW) {
+    document.documentElement.style.setProperty("--inspector-w", `${inspectorW}px`);
+  }
+}
+
+function dragWidth(grip, edge, variable, storeKey, min, max) {
+  grip.addEventListener("pointerdown", (event) => {
+    event.preventDefault();
+    grip.setPointerCapture(event.pointerId);
+    grip.classList.add("dragging");
+    document.body.classList.add("resizing");
+    const move = (moveEvent) => {
+      const raw = edge === "right"
+        ? moveEvent.clientX - 12
+        : window.innerWidth - 12 - moveEvent.clientX;
+      const width = Math.round(Math.max(min, Math.min(max, raw)));
+      document.documentElement.style.setProperty(variable, `${width}px`);
+      localStorage.setItem(storeKey, String(width));
+    };
+    const up = () => {
+      grip.classList.remove("dragging");
+      document.body.classList.remove("resizing");
+      grip.releasePointerCapture(event.pointerId);
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", up);
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", up);
+  });
+}
+
+restorePanelWidths();
+dragWidth(lensGrip, "right", "--lens-w", "cg-lens-w", 180, 520);
+dragWidth(inspectorGrip, "left", "--inspector-w", "cg-inspector-w", 260, 680);
 
 function updateEmphasis(dt) {
   const ease = 1 - Math.pow(0.004, dt);
@@ -1467,10 +1478,10 @@ function updateEmphasis(dt) {
   for (const body of bodies.values()) {
     let target = 1;
     if (focusBodies && !impactLead) {
-      target = focusBodies.has(body.id) ? 1 : 0.14;
+      target = focusBodies.has(body.id) ? 1 : 0.22;
     } else if (impactLead) {
       const hit = bodyHits.get(body.id);
-      target = hit && hop >= hit.hop ? 1 : 0.2;
+      target = hit && hop >= hit.hop ? 1 : 0.25;
       if (focusBodies && focusBodies.has(body.id)) {
         target = Math.max(target, 0.75);
       }
@@ -1478,14 +1489,14 @@ function updateEmphasis(dt) {
     body.glow += (target - body.glow) * ease;
   }
   for (const edge of edges) {
-    let target = 0.3;
+    let target = 0.09;
     if (edge === hoveredEdge || edge === pickedEdge) {
       target = 1;
     } else if (focusEdges && !impactLead) {
       target = focusEdges.has(edge.key) ? 0.95 : 0.03;
     } else if (impactLead) {
       const hit = impactEdges.get(edge.key);
-      target = hit && hop >= hit.hop - 0.1 ? 0.9 : 0.05;
+      target = hit && hop >= hit.hop - 0.1 ? 0.9 : 0.04;
     }
     edge.glow += (target - edge.glow) * ease;
   }
@@ -1499,16 +1510,15 @@ function render() {
   }
   const k = cam.k;
   ctx.setTransform(DPR * k, 0, 0, DPR * k, DPR * (W / 2 - cam.x * k), DPR * (H / 2 - cam.y * k));
-  drawHalos();
+  drawTreeLinks();
   drawEdges();
-  drawStubs();
   drawParticles();
   drawTrails();
-  drawEffects();
   drawLeaving();
-  drawBodies();
+  drawNodes();
+  drawEffects();
+  drawStubs();
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  drawLabels();
   const zoom = `${Math.round(cam.k * 100)}%`;
   if (zoom !== shownZoom) {
     shownZoom = zoom;
@@ -1528,7 +1538,7 @@ function drawBackdrop() {
   }
   const ox = (((W / 2 - cam.x * cam.k) % step) + step) % step;
   const oy = (((H / 2 - cam.y * cam.k) % step) + step) % step;
-  ctx.fillStyle = "rgba(150, 172, 214, 0.075)";
+  ctx.fillStyle = "rgba(150, 172, 214, 0.06)";
   for (let x = ox; x < W; x += step) {
     for (let y = oy; y < H; y += step) {
       ctx.fillRect(x - 0.75, y - 0.75, 1.5, 1.5);
@@ -1540,169 +1550,163 @@ function drawBackdrop() {
   }
 }
 
-function drawHalos() {
-  const k = cam.k;
-  const ordered = [...groups].sort((a, b) => a.depth - b.depth);
-  for (const group of ordered) {
-    const halo = halos.get(group.id);
-    if (!halo || halo.r < 2) {
+// The branches: a parent's right edge to each member's left edge.
+function drawTreeLinks() {
+  ctx.beginPath();
+  for (const [from, to] of treeLinks) {
+    const p = bodies.get(from);
+    const q = bodies.get(to);
+    if (!p || !q) {
       continue;
     }
-    const kind = tree.get(group.id).kind;
-    const color = COLOR[kind];
-    const chosen = selected === group.id;
-    const dim = focusBodies && !chosen ? 0.55 : 1;
-    ctx.beginPath();
-    ctx.arc(halo.x, halo.y, halo.r, 0, Math.PI * 2);
-    ctx.fillStyle = tint(color, (0.05 + group.depth * 0.012) * dim);
-    ctx.fill();
-    ctx.lineWidth = (chosen ? 2 : 1.1) / k;
-    ctx.strokeStyle = tint(color, (chosen ? 0.85 : 0.34) * dim);
-    ctx.stroke();
+    const sx = p.x + p.w;
+    const ex = q.x;
+    const mid = sx + Math.max(12, (ex - sx) / 2);
+    ctx.moveTo(sx, p.y);
+    ctx.bezierCurveTo(mid, p.y, mid, q.y, ex, q.y);
   }
+  ctx.lineWidth = 1.2 / cam.k;
+  ctx.strokeStyle = "rgba(150, 172, 214, 0.34)";
+  ctx.stroke();
 }
 
-function edgeGeometry(edge) {
-  const p = bodies.get(edge.a);
-  const q = bodies.get(edge.b);
-  if (!p || !q) {
-    return null;
+const KIND_OFFSET = { CALLS: 0, IMPORTS: -5, INHERITS: 5 };
+
+// A relationship curve between two nodes. Nodes in different columns join
+// side to side; nodes in the same column loop out to the right.
+function relGeometry(p, q, kind) {
+  const o = KIND_OFFSET[kind] ?? 0;
+  const pl = p.x;
+  const pr = p.x + p.w;
+  const ql = q.x;
+  const qr = q.x + q.w;
+  const sy = p.y + o;
+  const ey = q.y + o;
+  if (ql > pr + 8) {
+    const span = (ql - pr) / 2;
+    return { sx: pr, sy, c1x: pr + span, c1y: sy, c2x: ql - span, c2y: ey, ex: ql, ey };
   }
-  const dx = q.x - p.x;
-  const dy = q.y - p.y;
-  const d = Math.hypot(dx, dy) || 1;
-  const bend = d * CURVE[edge.kind];
-  const cx = (p.x + q.x) / 2 - (dy / d) * bend;
-  const cy = (p.y + q.y) / 2 + (dx / d) * bend;
-  const sd = Math.hypot(cx - p.x, cy - p.y) || 1;
-  const ed = Math.hypot(cx - q.x, cy - q.y) || 1;
-  const pr = p.r * appear(p);
-  const qr = q.r * appear(q);
-  const g = {
-    sx: p.x + ((cx - p.x) / sd) * pr,
-    sy: p.y + ((cy - p.y) / sd) * pr,
-    cx,
-    cy,
-    ex: q.x + ((cx - q.x) / ed) * (qr + 3 / cam.k),
-    ey: q.y + ((cy - q.y) / ed) * (qr + 3 / cam.k),
-  };
-  g.len = Math.max(1, Math.hypot(g.ex - g.sx, g.ey - g.sy) * 1.04);
-  edge.g = g;
-  return g;
+  if (qr < pl - 8) {
+    const span = (pl - qr) / 2;
+    return { sx: pl, sy, c1x: pl - span, c1y: sy, c2x: qr + span, c2y: ey, ex: qr, ey };
+  }
+  const out = 34 + Math.min(240, Math.abs(ey - sy) * 0.3) * (kind === "CALLS" ? 1 : kind === "IMPORTS" ? 1.25 : 1.5);
+  const edge = Math.max(pr, qr);
+  return { sx: pr, sy, c1x: edge + out, c1y: sy, c2x: edge + out, c2y: ey, ex: qr, ey };
 }
 
-function quad(g, t) {
+function bez(g, t) {
   const u = 1 - t;
-  return { x: u * u * g.sx + 2 * u * t * g.cx + t * t * g.ex, y: u * u * g.sy + 2 * u * t * g.cy + t * t * g.ey };
+  const a = u * u * u;
+  const b = 3 * u * u * t;
+  const c = 3 * u * t * t;
+  const d = t * t * t;
+  return {
+    x: a * g.sx + b * g.c1x + c * g.c2x + d * g.ex,
+    y: a * g.sy + b * g.c1y + c * g.c2y + d * g.ey,
+  };
 }
 
 function drawEdges() {
   const k = cam.k;
   const hop = waveHop();
   for (const edge of edges) {
-    const g = edgeGeometry(edge);
-    if (!g || edge.glow < 0.02) {
+    const p = bodies.get(edge.a);
+    const q = bodies.get(edge.b);
+    if (!p || !q) {
+      edge.g = null;
+      continue;
+    }
+    const g = relGeometry(p, q, edge.kind);
+    edge.g = g;
+    if (edge.glow < 0.02) {
       continue;
     }
     const lit = impact && !hovered ? impactEdges.get(edge.key) : null;
     const color = lit && hop >= lit.hop - 0.1 ? COLOR[lit.cls] : COLOR[edge.kind];
-    const width = (1 + Math.log2(edge.count) * 0.7) * (edge.glow > 0.6 ? 1.35 : 1);
+    const width = (1 + Math.log2(edge.count) * 0.5) * (edge.glow > 0.6 ? 1.4 : 1);
     ctx.beginPath();
     ctx.moveTo(g.sx, g.sy);
-    ctx.quadraticCurveTo(g.cx, g.cy, g.ex, g.ey);
+    ctx.bezierCurveTo(g.c1x, g.c1y, g.c2x, g.c2y, g.ex, g.ey);
     ctx.lineWidth = width / k;
-    ctx.strokeStyle = tint(color, edge.glow * 0.75);
-    if (edge.resolved === 0) {
-      ctx.setLineDash([6 / k, 5 / k]);
-      ctx.lineDashOffset = motionOn ? (-now() * 18) / k : 0;
-    } else {
-      ctx.setLineDash([]);
-    }
+    ctx.strokeStyle = tint(color, edge.glow * 0.85);
+    ctx.setLineDash(edge.resolved === 0 ? [6 / k, 5 / k] : []);
     ctx.stroke();
+    ctx.setLineDash([]);
     if (edge.glow > 0.25) {
-      const angle = Math.atan2(g.ey - g.cy, g.ex - g.cx);
+      const angle = Math.atan2(g.ey - g.c2y, g.ex - g.c2x);
       const size = (5 + width) / k;
-      ctx.setLineDash([]);
       ctx.beginPath();
       ctx.moveTo(g.ex, g.ey);
       ctx.lineTo(g.ex - Math.cos(angle - 0.45) * size, g.ey - Math.sin(angle - 0.45) * size);
       ctx.lineTo(g.ex - Math.cos(angle + 0.45) * size, g.ey - Math.sin(angle + 0.45) * size);
       ctx.closePath();
-      ctx.fillStyle = tint(color, edge.glow * 0.9);
+      ctx.fillStyle = tint(color, edge.glow * 0.95);
       ctx.fill();
     }
   }
-  ctx.setLineDash([]);
 }
 
+// Moving dots only on the relationships you are looking at, to show which
+// way they point. Everything else stays still.
 function drawParticles() {
+  if (!motionOn) {
+    return;
+  }
   const k = cam.k;
   const t = now();
-  let budget = 2600;
   ctx.globalCompositeOperation = "lighter";
   for (const edge of edges) {
-    if (!edge.g || edge.glow < 0.18 || budget <= 0) {
+    if (!edge.g || edge.glow < 0.6) {
       continue;
     }
     const g = edge.g;
-    const n = Math.min(4, 1 + Math.floor(Math.log2(edge.count)));
-    const speed = SPEED[edge.kind] * (edge.glow > 0.6 ? 1.35 : 1);
-    const color = COLOR[edge.kind];
-    const flicker = edge.resolved === 0 ? 0.55 + 0.45 * Math.sin(t * 7 + edge.seed * 20) : 1;
-    ctx.fillStyle = tint(color, 0.16 * edge.glow * flicker);
+    const len = Math.max(1, Math.hypot(g.ex - g.sx, g.ey - g.sy) + Math.abs(g.c1x - g.sx));
+    const n = Math.min(3, 1 + Math.floor(Math.log2(edge.count)));
+    ctx.fillStyle = tint(COLOR[edge.kind], 0.9 * edge.glow);
     ctx.beginPath();
-    const points = [];
     for (let i = 0; i < n; i += 1) {
-      const phase = motionOn ? ((t * speed) / g.len + i / n + edge.seed) % 1 : (i + 0.5) / n;
-      const at = quad(g, phase);
-      const fade = Math.sqrt(Math.sin(Math.PI * phase));
-      points.push([at, fade]);
-      ctx.moveTo(at.x + (5.5 * fade) / k, at.y);
-      ctx.arc(at.x, at.y, (5.5 * fade) / k, 0, Math.PI * 2);
+      const at = bez(g, ((t * SPEED[edge.kind]) / len + i / n + edge.seed) % 1);
+      ctx.moveTo(at.x + 2.4 / k, at.y);
+      ctx.arc(at.x, at.y, 2.4 / k, 0, Math.PI * 2);
     }
     ctx.fill();
-    ctx.fillStyle = tint(color, 0.95 * edge.glow * flicker);
-    ctx.beginPath();
-    for (const [at, fade] of points) {
-      ctx.moveTo(at.x + (2 * fade) / k, at.y);
-      ctx.arc(at.x, at.y, (2 * fade + 0.2) / k, 0, Math.PI * 2);
-    }
-    ctx.fill();
-    budget -= n;
   }
   ctx.globalCompositeOperation = "source-over";
 }
 
+// Unresolved names the selected node reaches for, listed to its right.
 function drawStubs() {
   if (stubs.length === 0) {
     return;
   }
   const body = bodies.get(anchorBody());
-  if (!body) {
+  if (!body || treeLinks.some(([from]) => from === body.id)) {
     return;
   }
   const k = cam.k;
-  const spread = Math.min(Math.PI * 1.3, stubs.length * 0.34);
-  const base = Math.atan2(body.y - cam.y, body.x - cam.x) || 0;
-  ctx.setLineDash([1.5 / k, 4 / k]);
-  ctx.lineWidth = 1.4 / k;
+  const x0 = body.x + body.w;
+  const x1 = x0 + 46;
+  const gap = 20;
+  const top = body.y - ((stubs.length - 1) * gap) / 2;
+  ctx.font = `400 11px ${FACE}`;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.lineWidth = 1 / k;
   stubs.forEach((stub, index) => {
-    const angle = base - spread / 2 + (stubs.length === 1 ? spread / 2 : (index / (stubs.length - 1)) * spread);
-    const inner = body.r + 4 / k;
-    const outer = body.r + (58 + (index % 2) * 26) / k;
-    stub.x = body.x + Math.cos(angle) * outer;
-    stub.y = body.y + Math.sin(angle) * outer;
-    stub.angle = angle;
+    const y = top + index * gap;
+    ctx.setLineDash([2 / k, 3 / k]);
     ctx.beginPath();
-    ctx.moveTo(body.x + Math.cos(angle) * inner, body.y + Math.sin(angle) * inner);
-    ctx.lineTo(stub.x, stub.y);
-    ctx.strokeStyle = tint(COLOR[stub.kind], 0.6);
+    ctx.moveTo(x0, body.y);
+    ctx.bezierCurveTo(x0 + 23, body.y, x0 + 23, y, x1, y);
+    ctx.strokeStyle = tint(COLOR[stub.kind], 0.55);
     ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(stub.x, stub.y, 3 / k, 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.setLineDash([]);
+    if (k * 11 >= 5) {
+      ctx.fillStyle = COLOR.mist;
+      ctx.fillText(`${stub.text} ?`, x1 + 4, y);
+    }
   });
-  ctx.setLineDash([]);
 }
 
 function drawTrails() {
@@ -1724,29 +1728,32 @@ function drawTrails() {
     const progress = clamp(hop - (trail.hop - 1), 0, 1);
     const head = easeInOut(progress);
     const fadeOut = hop > trail.hop ? 1 - (hop - trail.hop) / 0.35 : 1;
-    const mx = (from.x + to.x) / 2 + (to.y - from.y) * 0.12;
-    const my = (from.y + to.y) / 2 - (to.x - from.x) * 0.12;
-    const g = { sx: from.x, sy: from.y, cx: mx, cy: my, ex: to.x, ey: to.y };
+    const g = relGeometry(from, to, "CALLS");
     const color = COLOR[trail.cls];
     ctx.beginPath();
     ctx.moveTo(g.sx, g.sy);
-    const steps = 18;
+    const steps = 24;
     for (let i = 1; i <= steps; i += 1) {
-      const at = quad(g, (i / steps) * head);
+      const at = bez(g, (i / steps) * head);
       ctx.lineTo(at.x, at.y);
     }
     ctx.lineWidth = 2.4 / k;
-    ctx.strokeStyle = tint(color, 0.45 * fadeOut);
+    ctx.strokeStyle = tint(color, 0.5 * fadeOut);
     ctx.stroke();
-    for (let i = 0; i < 7; i += 1) {
-      const at = quad(g, Math.max(0, head - i * 0.025));
-      ctx.beginPath();
-      ctx.arc(at.x, at.y, ((5 - i * 0.6) * (i === 0 ? 1.4 : 1)) / k, 0, Math.PI * 2);
-      ctx.fillStyle = tint(i === 0 ? "#ffffff" : color, (0.85 - i * 0.11) * fadeOut);
-      ctx.fill();
-    }
+    const at = bez(g, head);
+    ctx.beginPath();
+    ctx.arc(at.x, at.y, 4.5 / k, 0, Math.PI * 2);
+    ctx.fillStyle = tint("#ffffff", 0.85 * fadeOut);
+    ctx.fill();
   }
   ctx.globalCompositeOperation = "source-over";
+}
+
+function pulse(id, color, delay = 0, dur = 0.8, spread = 14, width = 2) {
+  if (!motionOn) {
+    return;
+  }
+  effects.push({ id, color, t0: now() + delay, dur, spread, width });
 }
 
 function drawEffects() {
@@ -1754,288 +1761,128 @@ function drawEffects() {
   const k = cam.k;
   effects = effects.filter((effect) => t < effect.t0 + effect.dur);
   for (const effect of effects) {
-    if (t < effect.t0) {
+    const body = bodies.get(effect.id);
+    if (t < effect.t0 || !body) {
       continue;
     }
     const p = (t - effect.t0) / effect.dur;
-    const e = 1 - Math.pow(1 - p, 3);
-    ctx.beginPath();
-    ctx.arc(effect.x, effect.y, Math.max(0.5, effect.from + (effect.to - effect.from) * e), 0, Math.PI * 2);
+    const grow = (1 - Math.pow(1 - p, 3)) * effect.spread;
+    roundRect(body.x - grow, body.y - NODE_H / 2 - grow, body.w + grow * 2, NODE_H + grow * 2, 7 + grow);
     ctx.lineWidth = (effect.width * (1 - p * 0.6)) / k;
     ctx.strokeStyle = tint(effect.color, 0.7 * (1 - p));
     ctx.stroke();
   }
 }
 
+// Closed members slide back into the node that now stands for them.
 function drawLeaving() {
   const t = now();
-  leaving = leaving.filter((ghost) => t - ghost.t0 < 0.45);
+  leaving = leaving.filter((ghost) => t - ghost.t0 < MOVE);
   for (const ghost of leaving) {
-    const p = easeInOut((t - ghost.t0) / 0.45);
-    let x = ghost.x;
-    let y = ghost.y;
-    let r = ghost.r;
-    if (ghost.mode === "absorb") {
-      x += (ghost.tx - x) * p;
-      y += (ghost.ty - y) * p;
-      r *= 1 - p * 0.8;
-    } else {
-      r *= 1 + p * 0.7;
-    }
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fillStyle = tint(COLOR[ghost.kind], 0.22 * (1 - p));
+    const p = easeInOut((t - ghost.t0) / MOVE);
+    const target = bodies.get(ghost.to);
+    const b = ghost.body;
+    const x = target ? b.x + (target.tx - b.x) * p : b.x;
+    const y = target ? b.y + (target.ty - b.y) * p : b.y;
+    const color = COLOR[b.kind] ?? COLOR.mist;
+    ctx.globalAlpha = 1 - p;
+    roundRect(x, y - NODE_H / 2, b.w, NODE_H, 7);
+    ctx.fillStyle = mix(COLOR.sheet, color, 0.16);
     ctx.fill();
-    ctx.lineWidth = 1.4 / cam.k;
-    ctx.strokeStyle = tint(COLOR[ghost.kind], 0.8 * (1 - p));
+    ctx.lineWidth = 1 / cam.k;
+    ctx.strokeStyle = tint(color, 0.5);
     ctx.stroke();
+    ctx.globalAlpha = 1;
   }
 }
 
-function appear(body) {
-  const p = clamp((now() - body.born) / 0.55, 0, 1);
-  if (p >= 1) {
-    return 1;
-  }
-  const c = 1.7;
-  return 1 + (c + 1) * Math.pow(p - 1, 3) + c * Math.pow(p - 1, 2);
-}
-
-function drawBodies() {
+function drawNodes() {
   const k = cam.k;
-  const t = now();
   const hop = waveHop();
-  const anchor = anchorBody();
-  const list = [...bodies.values()].sort((a, b) => b.r - a.r);
-  for (const body of list) {
-    const scale = appear(body);
-    if (scale <= 0.01) {
+  const view = viewRect(80);
+  const showText = k * 12 >= 5;
+  const chosen = selected ? bodyFor(selected)?.id ?? "" : "";
+  for (const body of bodies.values()) {
+    if (body.x > view.x2 || body.x + body.w < view.x1 || body.y - NODE_H > view.y2 || body.y + NODE_H < view.y1) {
       continue;
     }
-    const r = body.r * scale;
-    const alpha = body.glow;
     const hit = bodyHits.get(body.id);
     const lit = hit && hop >= hit.hop;
-    const color = COLOR[body.kind];
-    if (lit) {
-      const breathe = motionOn ? 0.5 + 0.5 * Math.sin(t * 2.4 + body.seed * 6) : 0.6;
-      ctx.globalCompositeOperation = "lighter";
-      ctx.beginPath();
-      ctx.arc(body.x, body.y, r + (6 + breathe * 6) / k, 0, Math.PI * 2);
-      ctx.fillStyle = tint(COLOR[hit.cls], 0.1 + breathe * 0.1);
-      ctx.fill();
-      ctx.globalCompositeOperation = "source-over";
-    }
-    ctx.beginPath();
-    ctx.arc(body.x, body.y, r, 0, Math.PI * 2);
-    ctx.fillStyle = mix(COLOR.sheet, lit ? COLOR[hit.cls] : color, (lit ? 0.42 : 0.24) * (0.4 + 0.6 * alpha));
-    ctx.globalAlpha = 0.35 + 0.65 * alpha;
+    const accent = lit ? COLOR[hit.cls] : COLOR[body.kind] ?? COLOR.mist;
+    const entry = isNode(body) && symbols.get(body.treeId)?.is_entrypoint;
+    const isChosen = body.id === chosen;
+    const isHovered = body.id === hovered;
+    const x = body.x;
+    const top = body.y - NODE_H / 2;
+    ctx.globalAlpha = 0.3 + 0.7 * body.glow;
+    roundRect(x, top, body.w, NODE_H, 7);
+    ctx.fillStyle = mix(COLOR.sheet, accent, lit ? 0.36 : body.kind === "more" ? 0.05 : isHovered ? 0.26 : 0.15);
     ctx.fill();
-    ctx.lineWidth = (body.kind === "core" ? 1.2 : 1.6) / k;
-    ctx.strokeStyle = tint(lit ? COLOR[hit.cls] : color, 0.9);
-    if (body.kind === "core") {
-      ctx.setLineDash([3 / k, 3 / k]);
-    }
+    ctx.lineWidth = (isChosen ? 2 : 1) / k;
+    ctx.strokeStyle = isChosen ? COLOR.ink : entry ? tint(COLOR.entry, 0.95) : tint(accent, isHovered ? 0.95 : 0.5);
+    ctx.setLineDash(body.kind === "more" ? [4 / k, 3 / k] : []);
     ctx.stroke();
     ctx.setLineDash([]);
-    if (body.preview.length > 0 && r * k > 9) {
-      const ring = r * 0.52;
-      const dot = Math.max(1.2 / k, r * 0.11);
-      body.preview.forEach((kind, index) => {
-        const angle = (index / body.preview.length) * Math.PI * 2 - Math.PI / 2;
-        ctx.beginPath();
-        ctx.arc(body.x + Math.cos(angle) * ring, body.y + Math.sin(angle) * ring, dot, 0, Math.PI * 2);
-        ctx.fillStyle = tint(COLOR[kind], 0.85);
-        ctx.fill();
-      });
+
+    const mx = x + 13;
+    if (entry) {
       ctx.beginPath();
-      ctx.arc(body.x, body.y, r + 3.5 / k, 0, Math.PI * 2);
-      ctx.lineWidth = 1 / k;
-      ctx.strokeStyle = tint(color, 0.3);
-      ctx.stroke();
-    } else if (body.preview.length === 0) {
-      ctx.beginPath();
-      ctx.arc(body.x, body.y, r * 0.32, 0, Math.PI * 2);
-      ctx.fillStyle = tint(lit ? COLOR[hit.cls] : color, 0.75);
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-    if (body.treeId === selected || (body.id === anchor && body.id !== hovered)) {
-      const pulse = motionOn ? Math.sin(t * 3) * 1.5 : 0;
-      ctx.beginPath();
-      ctx.arc(body.x, body.y, r + (7 + pulse) / k, 0, Math.PI * 2);
-      ctx.lineWidth = 2 / k;
-      ctx.strokeStyle = "rgba(233, 238, 246, 0.9)";
-      ctx.stroke();
-    } else if (body.id === hovered) {
-      ctx.beginPath();
-      ctx.arc(body.x, body.y, r + 5 / k, 0, Math.PI * 2);
-      ctx.lineWidth = 1.5 / k;
-      ctx.strokeStyle = "rgba(233, 238, 246, 0.55)";
-      ctx.stroke();
-    }
-    if (body.pinned) {
-      ctx.beginPath();
-      ctx.arc(body.x, body.y - r - 4 / k, 2.5 / k, 0, Math.PI * 2);
-      ctx.fillStyle = COLOR.ink;
-      ctx.fill();
-    }
-    if (symbols.get(body.treeId)?.is_entrypoint) {
-      ctx.beginPath();
-      ctx.arc(body.x, body.y, r + 3 / k, 0, Math.PI * 2);
-      ctx.lineWidth = 2 / k;
-      ctx.strokeStyle = tint(COLOR.entry, 0.95);
-      ctx.stroke();
-      const bx = body.x - r * 0.72;
-      const by = body.y - r - 7 / k;
-      const s = 3.4 / k;
-      ctx.beginPath();
-      ctx.moveTo(bx - s, by - s);
-      ctx.lineTo(bx - s, by + s);
-      ctx.lineTo(bx + s, by);
+      ctx.moveTo(mx - 3.5, body.y - 4.5);
+      ctx.lineTo(mx - 3.5, body.y + 4.5);
+      ctx.lineTo(mx + 4.5, body.y);
       ctx.closePath();
-      ctx.fillStyle = tint(COLOR.entry, 0.95);
+      ctx.fillStyle = COLOR.entry;
+      ctx.fill();
+    } else if (body.kind !== "more") {
+      ctx.beginPath();
+      if (body.kind === "package" || body.kind === "root") {
+        roundRect(mx - 4, body.y - 4, 8, 8, 2);
+      } else {
+        ctx.arc(mx, body.y, 3.8, 0, Math.PI * 2);
+      }
+      ctx.fillStyle = accent;
       ctx.fill();
     }
-  }
-}
 
-function drawLabels() {
-  const k = cam.k;
-  const anchor = anchorBody();
-  const hop = waveHop();
-  const placed = [];
-  haloTabs = [];
-  const fits = (rect) => placed.every((box) => rect.x2 < box.x1 || rect.x1 > box.x2 || rect.y2 < box.y1 || rect.y1 > box.y2);
-
-  ctx.textBaseline = "middle";
-  ctx.textAlign = "center";
-  const ordered = [...groups].sort((a, b) => a.depth - b.depth);
-  for (const group of ordered) {
-    const halo = halos.get(group.id);
-    if (!halo) {
-      continue;
-    }
-    const top = toScreen(halo.x, halo.y - halo.r);
-    if (halo.r * k < 14 || top.x < -200 || top.x > W + 200 || top.y < -40 || top.y > H + 40) {
-      continue;
-    }
-    const item = tree.get(group.id);
-    const font = `600 12px ${FACE}`;
-    const name = item.name.length > 28 ? `${item.name.slice(0, 26)}…` : item.name;
-    const width = measure(name, font) + 34;
-    const rect = { x1: top.x - width / 2, y1: top.y - 11, x2: top.x + width / 2, y2: top.y + 11 };
-    if (selected !== group.id && !fits(rect)) {
-      continue;
-    }
-    placed.push(rect);
-    haloTabs.push({ id: group.id, ...rect });
-    ctx.globalAlpha = selected === group.id || (!focusBodies && !impact) ? 1 : 0.6;
-    roundRect(rect.x1, rect.y1, width, 22, 11);
-    ctx.fillStyle = selected === group.id ? mix(COLOR.sheet, COLOR[item.kind], 0.45) : mix(COLOR.sheet, COLOR[item.kind], 0.2);
-    ctx.fill();
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = tint(COLOR[item.kind], 0.6);
-    ctx.stroke();
-    ctx.font = font;
-    ctx.fillStyle = COLOR.ink;
-    ctx.textAlign = "left";
-    ctx.fillText(name, rect.x1 + 10, top.y + 0.5);
-    ctx.fillStyle = COLOR.mist;
-    ctx.fillText("−", rect.x2 - 17, top.y + 0.5);
-    ctx.textAlign = "center";
-    ctx.globalAlpha = 1;
-  }
-
-  const candidates = [];
-  for (const body of bodies.values()) {
-    const at = toScreen(body.x, body.y);
-    const rs = body.r * k * appear(body);
-    if (at.x < -100 || at.x > W + 100 || at.y < -60 || at.y > H + 60) {
-      continue;
-    }
-    const hit = bodyHits.get(body.id);
-    const lit = hit && hop >= hit.hop;
-    const special = body.id === hovered || body.treeId === selected || body.id === anchor;
-    const focused = focusBodies && focusBodies.has(body.id);
-    const container = body.kind === "package" || body.kind === "module";
-    const show = special || (body.glow > 0.4 && (rs >= 9 || (container && rs >= 5) || (focused && rs >= 3) || (lit && rs >= 3)));
-    if (!show) {
-      continue;
-    }
-    let priority = rs;
-    if (container) {
-      priority += 20;
-    }
-    if (focused) {
-      priority += 200;
-    }
-    if (lit) {
-      priority += 300;
-    }
-    if (special) {
-      priority += 1000;
-    }
-    candidates.push({ body, at, rs, priority, special, lit, hit });
-  }
-  candidates.sort((a, b) => b.priority - a.priority);
-  for (const item of candidates.slice(0, 420)) {
-    const { body, at, rs } = item;
-    const name = body.kind === "core" ? "top-level code" : tree.get(body.treeId).name;
-    const font = body.kind === "package" ? `600 14px ${FACE}` : body.kind === "module" ? `600 13px ${FACE}` : `400 12px ${FACE}`;
-    const width = measure(name, font);
-    const y = at.y + rs + 11;
-    const rect = { x1: at.x - width / 2 - 3, y1: y - 8, x2: at.x + width / 2 + 3, y2: y + 8 };
-    if (!item.special && !fits(rect)) {
-      continue;
-    }
-    placed.push(rect);
-    ctx.font = font;
-    ctx.globalAlpha = item.special ? 1 : clamp(body.glow * 1.2, 0, 1);
-    ctx.lineWidth = 3.5;
-    ctx.lineJoin = "round";
-    ctx.strokeStyle = "rgba(14, 23, 38, 0.92)";
-    ctx.strokeText(name, at.x, y);
-    ctx.fillStyle = item.lit ? COLOR[item.hit.cls] : COLOR.ink;
-    ctx.fillText(name, at.x, y);
-    const size = body.kind === "core" ? 0 : tree.get(body.treeId).size - (tree.get(body.treeId).symbol ? 1 : 0);
-    if (size > 0 && rs > 15) {
-      ctx.font = `600 ${Math.min(14, Math.max(10, rs * 0.32))}px ${FACE}`;
-      ctx.fillStyle = "rgba(233, 238, 246, 0.85)";
-      ctx.fillText(String(size), at.x, at.y + 0.5);
-    }
-    if (item.hit && item.lit && item.hit.n > 1 && rs > 6) {
-      const label = String(item.hit.n);
-      ctx.font = `600 11px ${FACE}`;
-      const w = measure(label, ctx.font) + 10;
-      const bx = at.x + rs * 0.7;
-      const by = at.y - rs * 0.7;
-      roundRect(bx - w / 2, by - 8, w, 16, 8);
-      ctx.fillStyle = COLOR[item.hit.cls];
-      ctx.fill();
-      ctx.fillStyle = "#1a1206";
-      ctx.fillText(label, bx, by + 0.5);
+    if (showText) {
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "left";
+      ctx.font = nodeFont(body.kind);
+      ctx.fillStyle = body.kind === "more" ? COLOR.mist : COLOR.ink;
+      ctx.fillText(body.name, x + 24, body.y + 0.5);
+      if (body.toggle) {
+        const right = x + body.w;
+        ctx.textAlign = "right";
+        ctx.font = COUNT_FONT;
+        ctx.fillStyle = COLOR.mist;
+        ctx.fillText(body.count, right - 22, body.y + 0.5);
+        ctx.beginPath();
+        if (body.toggle === "closed") {
+          ctx.moveTo(right - 14, body.y - 4);
+          ctx.lineTo(right - 14, body.y + 4);
+          ctx.lineTo(right - 8, body.y);
+        } else {
+          ctx.moveTo(right - 15, body.y - 2.5);
+          ctx.lineTo(right - 7, body.y - 2.5);
+          ctx.lineTo(right - 11, body.y + 3.5);
+        }
+        ctx.closePath();
+        ctx.fillStyle = body.toggle === "closed" ? COLOR.ink : COLOR.mist;
+        ctx.fill();
+      }
+      if (lit && hit.n > 1) {
+        const label = String(hit.n);
+        ctx.font = `600 10px ${FACE}`;
+        const w = measure(label, ctx.font) + 10;
+        roundRect(x + body.w - w / 2, top - 8, w, 15, 7.5);
+        ctx.fillStyle = COLOR[hit.cls];
+        ctx.fill();
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#1a1206";
+        ctx.fillText(label, x + body.w, top - 0.5);
+      }
     }
     ctx.globalAlpha = 1;
-  }
-
-  for (const stub of stubs) {
-    if (stub.x === undefined) {
-      continue;
-    }
-    const at = toScreen(stub.x, stub.y);
-    const font = `400 11px ${FACE}`;
-    ctx.font = font;
-    const text = `${stub.text} ?`;
-    const right = Math.cos(stub.angle) >= 0;
-    ctx.textAlign = right ? "left" : "right";
-    const x = at.x + (right ? 7 : -7);
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = "rgba(14, 23, 38, 0.92)";
-    ctx.strokeText(text, x, at.y);
-    ctx.fillStyle = COLOR.mist;
-    ctx.fillText(text, x, at.y);
-    ctx.textAlign = "center";
   }
 }
 
@@ -2063,8 +1910,7 @@ canvas.addEventListener("pointerdown", (event) => {
   if (event.button !== 0) {
     return;
   }
-  const body = bodyAt(event.clientX, event.clientY);
-  press = { sx: event.clientX, sy: event.clientY, x0: cam.x, y0: cam.y, moved: false, body };
+  press = { sx: event.clientX, sy: event.clientY, x0: cam.x, y0: cam.y, moved: false };
 });
 
 canvas.addEventListener("pointermove", (event) => {
@@ -2087,22 +1933,12 @@ canvas.addEventListener("pointermove", (event) => {
       press.moved = true;
       canvas.classList.add("dragging");
       tooltip.hidden = true;
-      if (press.body) {
-        press.body.fixed = true;
-      }
     }
     if (press.moved) {
-      if (press.body) {
-        const world = toWorld(event.clientX, event.clientY);
-        press.body.x = world.x;
-        press.body.y = world.y;
-        heat = Math.max(heat, 0.35);
-      } else {
-        cam.x = cam.tx = press.x0 - dx / cam.k;
-        cam.y = cam.ty = press.y0 - dy / cam.k;
-        cam.fit = null;
-        cam.follow = "";
-      }
+      cam.x = cam.tx = press.x0 - dx / cam.k;
+      cam.y = cam.ty = press.y0 - dy / cam.k;
+      cam.fit = null;
+      cam.follow = "";
     }
     return;
   }
@@ -2120,22 +1956,14 @@ canvas.addEventListener("pointerup", (event) => {
   }
   const done = press;
   press = null;
-  if (done.moved) {
-    if (done.body) {
-      done.body.fixed = false;
-      done.body.pinned = true;
-    }
-    return;
+  if (!done.moved) {
+    click(event.clientX, event.clientY);
   }
-  click(event.clientX, event.clientY);
 });
 
 canvas.addEventListener("pointercancel", (event) => {
   pointers.delete(event.pointerId);
   pinch = null;
-  if (press && press.body) {
-    press.body.fixed = false;
-  }
   press = null;
 });
 
@@ -2167,67 +1995,46 @@ canvas.addEventListener("contextmenu", (event) => {
     return;
   }
   const target = targetAt(event.clientX, event.clientY);
-  if (target.type === "body" || target.type === "halo" || target.type === "tab") {
+  if (target.type === "body" && isNode(target.body)) {
     openMenu(target, event.clientX, event.clientY);
   }
 });
 
 function targetAt(sx, sy) {
-  const tab = haloTabs.find((rect) => sx >= rect.x1 && sx <= rect.x2 && sy >= rect.y1 && sy <= rect.y2);
-  if (tab) {
-    return { type: "tab", id: tab.id, closer: sx > tab.x2 - 26 };
-  }
   const body = bodyAt(sx, sy);
   if (body) {
-    return { type: "body", body, id: body.kind === "core" ? body.treeId : body.treeId };
+    const world = toWorld(sx, sy);
+    const onToggle = Boolean(body.toggle) && world.x >= body.x + body.w - body.toggleW;
+    return { type: "body", body, id: body.treeId, onToggle };
   }
   const edge = edgeAt(sx, sy);
   if (edge) {
     return { type: "edge", edge };
-  }
-  const world = toWorld(sx, sy);
-  let best = null;
-  for (const group of groups) {
-    const halo = halos.get(group.id);
-    if (halo && Math.hypot(world.x - halo.x, world.y - halo.y) <= halo.r && (!best || group.depth > best.depth)) {
-      best = group;
-    }
-  }
-  if (best) {
-    return { type: "halo", id: best.id };
   }
   return { type: "none" };
 }
 
 function bodyAt(sx, sy) {
   const world = toWorld(sx, sy);
-  let best = null;
-  let score = Infinity;
-  const tolerance = 4 / cam.k;
+  const pad = 3 / cam.k;
   for (const body of bodies.values()) {
-    const d = Math.hypot(world.x - body.x, world.y - body.y);
-    if (d <= body.r + tolerance) {
-      const s = d / body.r + body.r * 0.001;
-      if (s < score) {
-        score = s;
-        best = body;
-      }
+    if (world.x >= body.x - pad && world.x <= body.x + body.w + pad && Math.abs(world.y - body.y) <= NODE_H / 2 + pad) {
+      return body;
     }
   }
-  return best;
+  return null;
 }
 
 function edgeAt(sx, sy) {
   const world = toWorld(sx, sy);
-  const tolerance = 6 / cam.k;
   let best = null;
-  let bestD = tolerance;
+  let bestD = 6 / cam.k;
   for (const edge of edges) {
     if (!edge.g || edge.glow < 0.1) {
       continue;
     }
-    for (let i = 0; i <= 16; i += 1) {
-      const at = quad(edge.g, i / 16);
+    for (let i = 0; i <= 20; i += 1) {
+      const at = bez(edge.g, i / 20);
       const d = Math.hypot(at.x - world.x, at.y - world.y);
       if (d < bestD) {
         bestD = d;
@@ -2240,38 +2047,45 @@ function edgeAt(sx, sy) {
 
 function hover(sx, sy) {
   const target = targetAt(sx, sy);
-  const id = target.type === "body" ? target.body.id : "";
+  const node = target.type === "body" && isNode(target.body) ? target.body : null;
+  const id = node ? node.id : "";
   const edge = target.type === "edge" ? target.edge : null;
-  canvas.classList.toggle("over", target.type === "body" || target.type === "tab" || target.type === "edge");
+  canvas.classList.toggle("over", target.type !== "none");
   if (id !== hovered || edge !== hoveredEdge) {
     hovered = id;
     hoveredEdge = edge;
     refreshFocus();
   }
   if (target.type === "body") {
-    const item = tree.get(target.body.treeId);
-    const lines = [];
-    if (target.body.kind === "core") {
-      lines.push("Code at the top level of this module");
-    } else {
-      lines.push([item.kind, item.path].filter(Boolean).join(" in "));
-      if (item.children.length > 0) {
-        lines.push(`${item.size - (item.symbol ? 1 : 0)} symbols inside. Double-click to open.`);
-      }
+    const body = target.body;
+    if (body.kind === "more") {
+      showTooltip(`${body.hidden} more in ${nameOf(body.treeId)}`, ["Click to show the next ones."], sx, sy);
+      return;
     }
-    const hit = bodyHits.get(target.body.id);
+    if (body.kind === "root") {
+      showTooltip("Repository", ["The tree starts here. Click an arrow to open a folder or file."], sx, sy);
+      return;
+    }
+    const item = tree.get(body.treeId);
+    const lines = [[item.kind === "package" ? "folder" : item.kind, item.path].filter(Boolean).join(" in ")];
+    if (item.children.length > 0) {
+      const action = expanded.has(body.treeId) ? "Click the arrow to close it." : "Click the arrow to open it.";
+      lines.push(`${item.size - (item.symbol ? 1 : 0)} symbols inside. ${action}`);
+    }
+    const count = (edgesByBody.get(body.id) ?? []).length;
+    if (count > 0) {
+      lines.push(`${count} ${count === 1 ? "relationship" : "relationships"} with what is on screen.`);
+    }
+    const hit = bodyHits.get(body.id);
     if (hit && waveHop() >= hit.hop) {
       lines.push(hit.cls === "changed" ? "Changed" : `${hit.cls} impact, ${hit.hop} ${hit.hop === 1 ? "step" : "steps"} from the change`);
     }
-    showTooltip(target.body.kind === "core" ? `${item.name}, top level` : item.name, lines, sx, sy);
+    showTooltip(item.name, lines, sx, sy);
   } else if (target.type === "edge") {
     const e = target.edge;
-    const verb = VERB[e.kind];
-    showTooltip(`${nameOf(bodies.get(e.a).treeId)} ${verb} ${nameOf(bodies.get(e.b).treeId)}`, [
+    showTooltip(`${bodies.get(e.a).name} ${VERB[e.kind]} ${bodies.get(e.b).name}`, [
       `${e.count} recorded ${e.count === 1 ? "edge" : "edges"}${e.resolved < e.count ? `, ${e.count - e.resolved} candidate` : ""}. Click for evidence.`,
     ], sx, sy);
-  } else if (target.type === "tab") {
-    showTooltip(tree.get(target.id).name, ["Click to close this group."], sx, sy);
   } else {
     tooltip.hidden = true;
   }
@@ -2279,41 +2093,35 @@ function hover(sx, sy) {
 
 function click(sx, sy) {
   const target = targetAt(sx, sy);
-  const key = target.type === "body" ? target.body.id : target.type === "edge" ? target.edge.key : `${target.type}:${target.id ?? ""}`;
+  const key = target.type === "body" ? target.body.id : target.type === "edge" ? target.edge.key : "none";
   const t = now();
   const double = lastClick && lastClick.key === key && t - lastClick.t < 0.34;
   lastClick = double ? null : { key, t };
-  if (double) {
-    if (target.type === "body") {
-      const body = target.body;
-      if (body.kind === "core") {
-        collapse(body.treeId);
-      } else if (canExpand(body.treeId)) {
-        expand(body.treeId);
+  if (target.type === "body") {
+    const body = target.body;
+    if (body.kind === "more") {
+      showMore(body.treeId);
+    } else if (body.kind === "root") {
+      if (double) {
+        fitAll();
       } else {
-        cam.follow = body.id;
-        cam.followUntil = now() + 1;
-        cam.tk = Math.min(2.4, Math.max(cam.tk * 1.5, 20 / body.r));
+        clearSelection();
       }
-    } else if (target.type === "halo") {
-      collapse(target.id);
-    } else if (target.type === "none") {
-      fitAll();
+    } else if (target.onToggle) {
+      toggle(body.treeId);
+    } else if (double) {
+      if (canExpand(body.treeId)) {
+        toggle(body.treeId);
+      }
+    } else {
+      select(body.treeId);
     }
     return;
   }
-  if (target.type === "body") {
-    select(target.id);
-  } else if (target.type === "tab") {
-    if (target.closer) {
-      collapse(target.id);
-    } else {
-      select(target.id);
-    }
-  } else if (target.type === "halo") {
-    select(target.id);
-  } else if (target.type === "edge") {
+  if (target.type === "edge") {
     showEdge(target.edge);
+  } else if (double) {
+    fitAll();
   } else {
     clearSelection();
   }
@@ -2353,28 +2161,22 @@ function openMenu(target, sx, sy) {
     menu.append(button);
   };
   const id = target.id;
-  const body = target.body;
-  if (target.type === "body" && body.kind !== "core" && canExpand(id)) {
-    add("Open", () => expand(id));
-  }
-  if (target.type !== "body" || body.kind === "core") {
-    add("Close", () => collapse(id));
+  if (canExpand(id)) {
+    add(expanded.has(id) ? "Close" : "Open", () => toggle(id));
+    add("Open everything inside", () => openAll(id));
   }
   add("Simulate a change here", () => {
     select(id);
     simulate(id);
   });
-  if (target.type === "body" && (edgesByBody.get(body.id) ?? []).length > 0) {
+  if ((edgesByBody.get(target.body.id) ?? []).length > 0) {
     add("Open its neighbors", () => openNeighbors(id));
   }
   const parent = tree.get(id).parent;
-  if (target.type === "body" && parent && expanded.has(parent)) {
-    add(`Close ${tree.get(parent).name}`, () => collapse(parent));
-  }
-  if (target.type === "body") {
-    add(body.pinned ? "Unpin" : "Pin in place", () => {
-      body.pinned = !body.pinned;
-      heat = Math.max(heat, 0.3);
+  if (parent) {
+    add(`Close ${tree.get(parent).name}`, () => {
+      collapse(parent);
+      select(parent);
     });
   }
   add("Center here", () => focusOn(id));
@@ -2404,9 +2206,60 @@ function openNeighbors(id) {
   select(id);
   window.setTimeout(() => {
     if (focusBodies) {
-      cam.fit = { until: now() + 1.2, ids: new Set(focusBodies), zoomIn: true };
+      cam.fit = { until: now() + 1.2, ids: new Set(focusBodies), zoomIn: false, floor: 0.45 };
     }
   }, 350);
+}
+
+/* ---------- Keyboard tree navigation ---------- */
+
+function navigable() {
+  return order.filter((id) => id !== ROOT && !id.startsWith("more:"));
+}
+
+function pickRow(id) {
+  select(id);
+  keepInView(id, false);
+}
+
+function stepRow(step) {
+  const list = navigable();
+  if (list.length === 0) {
+    return;
+  }
+  const current = selected ? bodyFor(selected)?.id : null;
+  const index = list.indexOf(current);
+  const next = index === -1 ? (step > 0 ? 0 : list.length - 1) : clamp(index + step, 0, list.length - 1);
+  pickRow(list[next]);
+}
+
+function stepIn() {
+  if (!selected) {
+    stepRow(1);
+    return;
+  }
+  if (canExpand(selected) && !expanded.has(selected)) {
+    expand(selected);
+    return;
+  }
+  const first = treeLinks.find(([from, to]) => from === selected && !to.startsWith("more:"));
+  if (first) {
+    pickRow(first[1]);
+  }
+}
+
+function stepOut() {
+  if (!selected) {
+    return;
+  }
+  if (expanded.has(selected)) {
+    collapse(selected);
+    return;
+  }
+  const parent = tree.get(selected)?.parent;
+  if (parent) {
+    pickRow(parent);
+  }
 }
 
 /* ---------- Inspector ---------- */
@@ -2487,16 +2340,267 @@ function showDetail(id) {
   action("Open its neighbors", () => openNeighbors(id));
   action("Center", () => focusOn(id));
 
-  const sourceNote = $("#source-note");
-  sourceNote.hidden = !node;
-  if (node) {
-    sourceNote.textContent = node.path
-      ? `Source text is not in this graph file. It was recorded in ${node.path}${lineSpan(node) ? ` at lines ${lineSpan(node)}` : ""}.`
-      : "This graph file has no file path for this symbol.";
-  }
+  showSource(node);
   $("#neighborhood").hidden = false;
   fillRelations(id);
   fillImpact();
+}
+
+/* ---------- Source pane ---------- */
+
+const PY_KEYWORDS = new Set(
+  ("False None True and as assert async await break class continue def del elif else " +
+    "except finally for from global if import in is lambda nonlocal not or pass raise " +
+    "return try while with yield match case self cls")
+    .split(" ")
+);
+
+function showSource(node) {
+  const panel = $("#source");
+  const noteEl = $("#source-note");
+  sourceTicket += 1;
+  if (!node) {
+    panel.hidden = true;
+    noteEl.hidden = true;
+    return;
+  }
+  if (!node.path) {
+    panel.hidden = true;
+    noteEl.hidden = false;
+    noteEl.textContent = "This graph file has no file path for this symbol.";
+    return;
+  }
+  if (!sourceEnabled) {
+    panel.hidden = true;
+    noteEl.hidden = false;
+    const span = lineSpan(node) ? ` at lines ${lineSpan(node)}` : "";
+    noteEl.textContent =
+      `Source text is not in this graph file. It was recorded in ${node.path}${span}. ` +
+      "Reopen the viewer with --root to read it here.";
+    return;
+  }
+  noteEl.hidden = true;
+  panel.hidden = false;
+  loadSource(node, sourceTicket);
+}
+
+async function loadSource(node, ticket) {
+  $("#source-path").textContent = node.path;
+  $("#source-lines").textContent = lineSpan(node) ? `lines ${lineSpan(node)}` : "";
+  const status = $("#source-status");
+  const code = $("#source-code");
+  const cached = sourceCache.get(node.path);
+  if (cached !== undefined) {
+    renderSource(cached, node);
+    return;
+  }
+  status.hidden = false;
+  status.textContent = "Reading…";
+  code.replaceChildren();
+  try {
+    const response = await fetch(`/source?path=${encodeURIComponent(node.path)}`);
+    if (!response.ok) {
+      throw new Error("missing");
+    }
+    const data = await response.json();
+    sourceCache.set(node.path, data.text);
+    if (ticket === sourceTicket) {
+      renderSource(data.text, node);
+    }
+  } catch {
+    if (ticket === sourceTicket) {
+      code.replaceChildren();
+      status.hidden = false;
+      status.textContent = `Could not read ${node.path} on this machine.`;
+    }
+  }
+}
+
+function renderSource(text, node) {
+  const code = $("#source-code");
+  const scroll = $("#source-scroll");
+  $("#source-status").hidden = true;
+  code.replaceChildren();
+  const start = Number.isInteger(node.start_line) ? node.start_line : null;
+  const end = Number.isInteger(node.end_line) ? node.end_line : start;
+  const highlight = pythonHighlighter();
+  let firstHot = null;
+  const lines = text.split("\n");
+  lines.forEach((line, i) => {
+    const lineNo = i + 1;
+    const row = document.createElement("div");
+    row.className = "row";
+    if (start !== null && lineNo >= start && lineNo <= (end ?? start)) {
+      row.classList.add("hot");
+      if (!firstHot) {
+        firstHot = row;
+      }
+    }
+    const no = document.createElement("span");
+    no.className = "no";
+    no.textContent = String(lineNo);
+    const body = document.createElement("span");
+    body.className = "code";
+    highlight(line, body, node);
+    row.append(no, body);
+    code.append(row);
+  });
+  if (firstHot) {
+    const offset = firstHot.getBoundingClientRect().top - code.getBoundingClientRect().top;
+    scroll.scrollTop = Math.max(0, offset - scroll.clientHeight / 2 + firstHot.offsetHeight / 2);
+  } else {
+    scroll.scrollTop = 0;
+  }
+}
+
+function pythonHighlighter() {
+  let triple = null;
+  return (line, container, node) => {
+    triple = tokenizeLine(line, container, triple, node);
+  };
+}
+
+function tokenizeLine(line, container, triple, node) {
+  const n = line.length;
+  const plain = (cls, start, stop) => {
+    if (stop <= start) {
+      return;
+    }
+    const span = document.createElement("span");
+    if (cls) {
+      span.className = `tok-${cls}`;
+    }
+    span.textContent = line.slice(start, stop);
+    container.append(span);
+  };
+  const link = (text) => {
+    const span = document.createElement("span");
+    span.className = "tok-link";
+    span.textContent = text;
+    span.setAttribute("role", "link");
+    span.tabIndex = 0;
+    const go = () => goToName(text, node);
+    span.addEventListener("click", go);
+    span.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        go();
+      }
+    });
+    container.append(span);
+  };
+
+  let i = 0;
+  if (triple) {
+    const close = line.indexOf(triple);
+    if (close === -1) {
+      plain("str", 0, n);
+      return triple;
+    }
+    plain("str", 0, close + 3);
+    i = close + 3;
+    triple = null;
+  }
+
+  let lastWord = "";
+  while (i < n) {
+    const ch = line[i];
+    if (ch === "#") {
+      plain("com", i, n);
+      break;
+    }
+    if (ch === '"' || ch === "'") {
+      if (line.slice(i, i + 3) === ch + ch + ch) {
+        const delim = ch + ch + ch;
+        const close = line.indexOf(delim, i + 3);
+        if (close === -1) {
+          plain("str", i, n);
+          return delim;
+        }
+        plain("str", i, close + 3);
+        i = close + 3;
+        continue;
+      }
+      let j = i + 1;
+      while (j < n) {
+        if (line[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (line[j] === ch) {
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      plain("str", i, j);
+      i = j;
+      continue;
+    }
+    if (ch === "@" && line.slice(0, i).trim() === "") {
+      let j = i + 1;
+      while (j < n && /[A-Za-z0-9_.]/.test(line[j])) {
+        j += 1;
+      }
+      plain("dec", i, j);
+      i = j;
+      continue;
+    }
+    if (ch >= "0" && ch <= "9") {
+      let j = i + 1;
+      while (j < n && /[0-9a-fA-FxXoObBeEjJ_.]/.test(line[j])) {
+        j += 1;
+      }
+      plain("num", i, j);
+      i = j;
+      continue;
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      let j = i + 1;
+      while (j < n && /[A-Za-z0-9_]/.test(line[j])) {
+        j += 1;
+      }
+      const word = line.slice(i, j);
+      if (PY_KEYWORDS.has(word)) {
+        plain("kw", i, j);
+        lastWord = word;
+      } else if (lastWord === "def" || lastWord === "class") {
+        plain("def", i, j);
+        lastWord = "";
+      } else if (nameIndex.has(word)) {
+        link(word);
+        lastWord = "";
+      } else {
+        plain("", i, j);
+        lastWord = "";
+      }
+      i = j;
+      continue;
+    }
+    plain("", i, i + 1);
+    i += 1;
+  }
+  return triple;
+}
+
+function goToName(name, fromNode) {
+  const ids = nameIndex.get(name);
+  if (!ids || ids.length === 0 || !tree) {
+    return;
+  }
+  let best = ids.find((id) => tree.has(id));
+  if (ids.length > 1 && fromNode && fromNode.path) {
+    const sameFile = ids.find((id) => {
+      const other = symbols.get(id);
+      return tree.has(id) && other && other.path === fromNode.path && id !== fromNode.id;
+    });
+    if (sameFile) {
+      best = sameFile;
+    }
+  }
+  if (best) {
+    focusOn(best);
+  }
 }
 
 function fillFields(rows) {
@@ -2962,14 +3066,6 @@ $("#fit").addEventListener("click", fitAll);
 $("#entry").addEventListener("click", goToEntryPoints);
 $("#expand-all").addEventListener("click", expandLevel);
 $("#collapse-all").addEventListener("click", collapseAll);
-$("#shake").addEventListener("click", () => {
-  for (const body of bodies.values()) {
-    body.pinned = false;
-    body.vx += (Math.random() - 0.5) * 14;
-    body.vy += (Math.random() - 0.5) * 14;
-  }
-  heat = 1;
-});
 $("#motion").addEventListener("click", toggleMotion);
 $("#wave-replay").addEventListener("click", () => {
   if (impact) {
@@ -3044,6 +3140,18 @@ document.addEventListener("keydown", (event) => {
     if (selected) {
       simulate(selected);
     }
+  } else if (key.startsWith("Arrow") && (event.target === document.body || event.target === canvas)) {
+    event.preventDefault();
+    if (key === "ArrowDown" || key === "ArrowUp") {
+      stepRow(key === "ArrowDown" ? 1 : -1);
+    } else if (key === "ArrowRight") {
+      stepIn();
+    } else if (key === "ArrowLeft") {
+      stepOut();
+    }
+  } else if (key === "Enter" && selected && canExpand(selected) && (event.target === document.body || event.target === canvas)) {
+    event.preventDefault();
+    toggle(selected);
   } else if (key === " " && event.target === document.body) {
     event.preventDefault();
     toggleMotion();
@@ -3078,7 +3186,6 @@ function applyFilters() {
     mapImpact();
   }
   refreshFocus();
-  heat = Math.max(heat, 0.4);
   if (selected) {
     showDetail(selected);
   } else if (pickedEdge) {
@@ -3103,13 +3210,6 @@ function resize() {
   vignette = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.75);
   vignette.addColorStop(0, "rgba(14, 23, 38, 0)");
   vignette.addColorStop(1, "rgba(6, 11, 20, 0.55)");
-}
-
-function ripple(x, y, color, from, to, dur) {
-  if (!motionOn) {
-    return;
-  }
-  effects.push({ x, y, color, from, to, t0: now(), dur, width: 1.8 });
 }
 
 function announce(text) {
