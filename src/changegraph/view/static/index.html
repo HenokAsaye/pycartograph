@@ -167,12 +167,31 @@
         z-index: 4;
         top: 76px;
         left: 12px;
-        width: 236px;
+        width: var(--lens-w, 236px);
         max-height: calc(100vh - 168px);
         overflow: auto;
         padding: 14px 16px;
         border-radius: 14px;
       }
+      .grip {
+        position: fixed;
+        z-index: 5;
+        width: 10px;
+        cursor: col-resize;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        touch-action: none;
+      }
+      .grip::before {
+        content: "";
+        width: 2px;
+        height: 36px;
+        border-radius: 2px;
+        background: var(--line);
+      }
+      .grip:hover::before, .grip.dragging::before { background: var(--focus); }
+      body.resizing { cursor: col-resize; user-select: none; }
       body.lens-closed #lens { display: none; }
       #lens h2, #inspector h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--mist); }
       #counts { margin: 0 0 14px; font-size: 13px; color: var(--mist); }
@@ -200,7 +219,7 @@
         z-index: 4;
         top: 76px;
         right: 12px;
-        width: 340px;
+        width: var(--inspector-w, 340px);
         max-height: calc(100vh - 168px);
         overflow: auto;
         padding: 16px 18px 18px;
@@ -279,6 +298,28 @@
       .evidence li { padding: 6px 8px; border-radius: 8px; background: rgba(8, 14, 26, 0.45); }
       .evidence li span { color: var(--mist); }
       #source-note { margin: 0 0 12px; font-size: 12px; color: var(--mist); }
+
+      /* Source */
+      #source { margin: 0 0 12px; }
+      #source-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; font-size: 12px; color: var(--mist); }
+      #source-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #source-lines { flex: none; }
+      #source-scroll { max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: rgba(8, 14, 26, 0.6); }
+      #source-code { margin: 0; padding: 8px 0; font: 12px/1.6 ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace; tab-size: 4; }
+      #source-code .row { display: flex; padding: 0 10px 0 0; white-space: pre; }
+      #source-code .row.hot { background: rgba(243, 199, 107, 0.14); }
+      #source-code .no { flex: none; width: 3em; padding-right: 10px; text-align: right; color: var(--mist); opacity: 0.6; user-select: none; }
+      #source-code .row.hot .no { opacity: 1; color: var(--method); }
+      #source-code .code { flex: 1; }
+      #source-code .tok-kw { color: var(--module); }
+      #source-code .tok-str { color: var(--function); }
+      #source-code .tok-com { color: var(--mist); font-style: italic; }
+      #source-code .tok-num { color: var(--class); }
+      #source-code .tok-def { color: var(--method); }
+      #source-code .tok-dec { color: var(--import); }
+      #source-code .tok-link { color: var(--focus); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
+      #source-code .tok-link:hover { text-decoration: underline solid; }
+      #source-status { margin: 6px 0 0; font-size: 12px; color: var(--mist); }
 
       /* Impact */
       #impact { margin: 4px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
@@ -476,7 +517,7 @@
       <p class="key"><i class="swatch" style="background: var(--direct)"></i> Direct <small>one step</small></p>
       <p class="key"><i class="swatch" style="background: var(--transitive)"></i> Transitive <small>further</small></p>
       <p class="key"><i class="swatch" style="background: var(--uncertain)"></i> Uncertain <small>via a guess</small></p>
-      <p class="hint">Double-click a bubble to open it. Double-click inside an open one, or use its − tab, to close it. Particles move the way the dependency points.</p>
+      <p class="hint">Click the arrow on a node, or double-click the node, to open or close it. Arrow keys move through the tree. Colored lines are calls, imports and inheritance between the nodes on screen. Select a node to light up its own.</p>
     </aside>
 
     <section id="wave" class="glass" aria-live="polite" hidden>
@@ -494,6 +535,14 @@
       <dl id="detail-fields"></dl>
       <div id="actions"></div>
       <p id="source-note" hidden></p>
+      <section id="source" aria-label="Source" hidden>
+        <header id="source-head">
+          <span id="source-path"></span>
+          <span id="source-lines"></span>
+        </header>
+        <div id="source-scroll"><pre id="source-code" tabindex="0"></pre></div>
+        <p id="source-status" hidden></p>
+      </section>
       <fieldset id="neighborhood">
         <legend>Neighborhood</legend>
         <label>Direction
@@ -524,9 +573,8 @@
       <button type="button" class="tool" id="fit" title="Fit everything (F)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg><span class="label">Fit</span></button>
       <button type="button" class="tool" id="entry" title="Go to entry points — where the program starts (S)"><svg viewBox="0 0 24 24"><path d="M6 4l13 8-13 8z" /></svg><span class="label">Start</span></button>
       <i class="sep"></i>
-      <button type="button" class="tool" id="expand-all" title="Open every visible bubble one level (E)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M12 2v4M12 18v4M2 12h4M18 12h4" /></svg><span class="label">Open level</span></button>
+      <button type="button" class="tool" id="expand-all" title="Open every node on screen one level (E)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M12 2v4M12 18v4M2 12h4M18 12h4" /></svg><span class="label">Open level</span></button>
       <button type="button" class="tool" id="collapse-all" title="Close everything back to the overview (C)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /><path d="M9 12h6" /></svg><span class="label">Close all</span></button>
-      <button type="button" class="tool" id="shake" title="Loosen and resettle the layout"><svg viewBox="0 0 24 24"><path d="M3 12c3-6 6 6 9 0s6 6 9 0" /></svg><span class="label">Resettle</span></button>
       <i class="sep"></i>
       <button type="button" class="tool" id="motion" aria-pressed="true" title="Flow animation (Space)"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg><span class="label">Flow</span></button>
     </nav>
@@ -536,6 +584,9 @@
       <p id="sheet-hint">Choose the version 1 JSON that <code>codegraph graph</code> writes, or drop it on this page. The page draws that file. It does not scan the repository.</p>
       <button type="button" id="open-graph">Open graph</button>
     </div>
+
+    <div id="lens-grip" class="grip" role="separator" aria-orientation="vertical" aria-label="Resize the filters panel" hidden></div>
+    <div id="inspector-grip" class="grip" role="separator" aria-orientation="vertical" aria-label="Resize the details panel" hidden></div>
 
     <div id="tooltip" class="glass" hidden></div>
     <div id="menu" class="glass" role="menu" hidden></div>

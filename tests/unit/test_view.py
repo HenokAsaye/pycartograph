@@ -9,7 +9,7 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from changegraph.cli import app
-from changegraph.view.server import Viewer
+from changegraph.view.server import Viewer, safe_source
 
 runner = CliRunner()
 
@@ -112,3 +112,106 @@ def test_view_refuses_a_missing_file(tmp_path: Path) -> None:
 
     assert result.exit_code == 1
     assert "No graph file" in result.stderr
+
+
+def test_view_refuses_a_missing_root(tmp_path: Path) -> None:
+    graph = tmp_path / "graph.json"
+    graph.write_text('{"version": 1, "nodes": [], "edges": []}\n', encoding="utf-8")
+    result = runner.invoke(app, ["view", str(graph), "--root", str(tmp_path / "nope")])
+
+    assert result.exit_code == 1
+    assert "No folder" in result.stderr
+
+
+def test_capabilities_reports_whether_source_is_served(tmp_path: Path) -> None:
+    with_root = Viewer(port=0, root=tmp_path)
+    with_root.start()
+    try:
+        enabled = json.loads(_get(with_root.url + "capabilities.json").read())
+    finally:
+        with_root.close()
+    without_root = Viewer(port=0)
+    without_root.start()
+    try:
+        disabled = json.loads(_get(without_root.url + "capabilities.json").read())
+    finally:
+        without_root.close()
+
+    assert enabled == {"source": True}
+    assert disabled == {"source": False}
+
+
+def test_source_serves_a_file_under_the_root(tmp_path: Path) -> None:
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "mod.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+    viewer = Viewer(port=0, root=tmp_path)
+    viewer.start()
+    try:
+        served = json.loads(_get(viewer.url + "source?path=pkg/mod.py").read())
+    finally:
+        viewer.close()
+
+    assert served["path"] == "pkg/mod.py"
+    assert "def run()" in served["text"]
+
+
+def test_source_refuses_paths_outside_the_root(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "secret.txt").write_text("secret\n", encoding="utf-8")
+    viewer = Viewer(port=0, root=root)
+    viewer.start()
+    try:
+        escape = _status(viewer.url + "source?path=../secret.txt")
+        absolute = _status(viewer.url + "source?path=/etc/passwd")
+        missing = _status(viewer.url + "source?path=gone.py")
+        empty = _status(viewer.url + "source?path=")
+    finally:
+        viewer.close()
+
+    assert escape == 404
+    assert absolute == 404
+    assert missing == 404
+    assert empty == 404
+
+
+def test_source_route_is_closed_without_a_root(tmp_path: Path) -> None:
+    (tmp_path / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    viewer = Viewer(port=0)
+    viewer.start()
+    try:
+        status = _status(viewer.url + "source?path=mod.py")
+    finally:
+        viewer.close()
+
+    assert status == 404
+
+
+def test_safe_source_allows_and_denies(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    (root / "inner").mkdir(parents=True)
+    wanted = root / "inner" / "mod.py"
+    wanted.write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "secret.txt").write_text("secret\n", encoding="utf-8")
+
+    assert safe_source(root, "inner/mod.py") == wanted.resolve()
+    assert safe_source(root, "../secret.txt") is None
+    assert safe_source(root, "/etc/passwd") is None
+    assert safe_source(root, "inner") is None
+    assert safe_source(root, "") is None
+    assert safe_source(None, "inner/mod.py") is None
+
+
+def test_safe_source_refuses_a_symlink_escape(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    outside = tmp_path / "outside.py"
+    outside.write_text("secret = 1\n", encoding="utf-8")
+    link = root / "link.py"
+    try:
+        link.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        return
+
+    assert safe_source(root, "link.py") is None

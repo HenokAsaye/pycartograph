@@ -1,16 +1,18 @@
 """Serve the drawing page on this machine.
 
-The page reads the JSON. This server only hands it the page and, when a path
-was given, that one file.
+The page reads the JSON. This server hands it the page, the graph file when a
+path was given, and - only when a repository root was given - the text of a
+single source file under that root. Nothing outside the root is ever served.
 """
 
 from __future__ import annotations
 
+import json
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 _STATIC = Path(__file__).resolve().parent / "static"
 _PAGES = {
@@ -25,9 +27,12 @@ _PAGES = {
 class Viewer:
     """The local page, bound to 127.0.0.1."""
 
-    def __init__(self, graph: Path | None = None, *, port: int = 0) -> None:
+    def __init__(
+        self, graph: Path | None = None, *, port: int = 0, root: Path | None = None
+    ) -> None:
         self.graph = None if graph is None else graph.resolve()
-        self._httpd = ThreadingHTTPServer(("127.0.0.1", port), _handler(self.graph))
+        self.root = None if root is None else root.resolve()
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", port), _handler(self.graph, self.root))
         self._thread: threading.Thread | None = None
         host, bound = self._httpd.server_address[:2]
         self.url = f"http://{host}:{bound}/"
@@ -55,15 +60,44 @@ class Viewer:
             self._thread.join(timeout=5)
 
 
-def _handler(graph: Path | None) -> type[BaseHTTPRequestHandler]:
+def safe_source(root: Path | None, relative: str) -> Path | None:
+    """Return the file ``relative`` names under ``root``, or ``None``.
+
+    ``None`` means the request must be refused: no root was configured, the
+    path is empty or absolute, it escapes the root with ``..`` or a symlink,
+    or it does not name a readable regular file. Nothing outside ``root`` is
+    ever returned.
+    """
+
+    if root is None or not relative:
+        return None
+    if Path(relative).is_absolute():
+        return None
+    candidate = (root / relative).resolve()
+    if not candidate.is_relative_to(root):
+        return None
+    if not candidate.is_file():
+        return None
+    return candidate
+
+
+def _handler(graph: Path | None, root: Path | None) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            path = urlparse(self.path).path
+            parsed = urlparse(self.path)
+            path = parsed.path
             if path == "/graph.json":
                 if graph is None or not graph.is_file():
                     self.send_error(404)
                     return
                 self._send(graph.read_bytes(), "application/json; charset=utf-8")
+                return
+            if path == "/capabilities.json":
+                body = json.dumps({"source": root is not None}).encode("utf-8")
+                self._send(body, "application/json; charset=utf-8")
+                return
+            if path == "/source":
+                self._send_source(parse_qs(parsed.query).get("path", [""])[0])
                 return
             page = _PAGES.get(path)
             if page is None:
@@ -71,6 +105,19 @@ def _handler(graph: Path | None) -> type[BaseHTTPRequestHandler]:
                 return
             name, content_type = page
             self._send((_STATIC / name).read_bytes(), content_type)
+
+        def _send_source(self, relative: str) -> None:
+            found = safe_source(root, relative)
+            if found is None:
+                self.send_error(404)
+                return
+            try:
+                text = found.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                self.send_error(404)
+                return
+            body = json.dumps({"path": relative, "text": text}).encode("utf-8")
+            self._send(body, "application/json; charset=utf-8")
 
         def _send(self, body: bytes, content_type: str) -> None:
             self.send_response(200)
