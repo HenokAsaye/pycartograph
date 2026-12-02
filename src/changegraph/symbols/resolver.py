@@ -625,28 +625,39 @@ def _resolve_imported_attribute(
                 return
             brought_in = _imported_in(index, imported, scope, receiver)
             if brought_in is not None:
-                found = _attributes_on_modules(index, brought_in, attribute, imported.exports)
+                found = _attributes_on_targets(index, brought_in, attribute, imported.exports)
                 _record_call(owner, call, found, "imported-name", resolutions)
                 return
         scope = _parent_of(index, scope)
     _record_call(owner, call, (), "", resolutions)
 
 
-def _attributes_on_modules(
+def _attributes_on_targets(
     index: SymbolIndex,
     brought_in: Sequence[Definition],
     attribute: str,
     exports: _Exports | None = None,
 ) -> tuple[Definition, ...]:
+    """Where ``receiver.attribute`` lands when ``receiver`` was imported.
+
+    ``receiver`` may be an imported module (``mod.func()``) or an imported class
+    (``Cls.classmethod()``, ``Cls.Nested()``). For a module the attribute is one
+    of its top-level definitions, following a re-export when needed. For a class
+    it is one of the class's own members.
+    """
+
     found: list[Definition] = []
     seen: set[SymbolRef] = set()
-    for module in brought_in:
-        if module.kind != "module":
+    for target in brought_in:
+        if target.kind == "module":
+            items = _defined_in(index, target, attribute)
+            if not items and exports is not None:
+                # ``pkg.name`` where pkg/__init__.py imports name from a submodule.
+                items = exports.find(target.qualified_name, attribute)
+        elif target.kind == "class":
+            items = _defined_in(index, target, attribute)
+        else:
             continue
-        items = _defined_in(index, module, attribute)
-        if not items and exports is not None:
-            # ``pkg.name`` where pkg/__init__.py imports name from a submodule.
-            items = exports.find(module.qualified_name, attribute)
         for item in items:
             symbol = _symbol(item)
             if symbol in seen:
@@ -757,7 +768,7 @@ def _lookup_attribute_outside(
             return (), ""
         brought_in = _imported_in(index, imported, current, receiver)
         if brought_in is not None:
-            found = _attributes_on_modules(index, brought_in, attribute, imported.exports)
+            found = _attributes_on_targets(index, brought_in, attribute, imported.exports)
             return found, "imported-name"
         current = _parent_of(index, current)
     return (), ""
