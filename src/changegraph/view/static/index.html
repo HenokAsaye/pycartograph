@@ -444,9 +444,95 @@
       #menu button:hover, #menu button:focus-visible { background: var(--raised); }
       #menu hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--line); }
 
+      /* Guided journey */
+      #journey {
+        position: fixed;
+        z-index: 4;
+        top: 76px;
+        left: 12px;
+        width: 338px;
+        max-height: calc(100vh - 168px);
+        overflow: auto;
+        padding: 14px 16px 16px;
+        border-radius: 14px;
+      }
+      #journey[hidden] { display: none; }
+      body.journey-on #lens { display: none; }
+      #journey-head { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 10px; }
+      #journey-head > div { flex: 1; min-width: 0; }
+      #journey-title { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }
+      #journey-lead { margin: 2px 0 0; font-size: 12px; color: var(--mist); }
+      #journey-close {
+        flex: none;
+        width: 30px; height: 30px;
+        border: 0; border-radius: 8px;
+        background: transparent; color: var(--mist);
+        font-size: 18px; line-height: 1;
+      }
+      #journey-close:hover { background: var(--raised); color: var(--ink); }
+      #journey-trail { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; margin-bottom: 10px; font-size: 12px; color: var(--mist); }
+      #journey-trail button { padding: 0; border: 0; background: none; color: var(--mist); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #journey-trail button:hover:not(:disabled) { color: var(--ink); text-decoration: underline; }
+      #journey-trail button:disabled { color: var(--ink); font-weight: 600; cursor: default; }
+      #journey-trail .sep { color: var(--line); }
+      #journey-here { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; background: rgba(8, 14, 26, 0.5); }
+      #journey-here .name { display: flex; align-items: center; gap: 7px; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+      #journey-here .name .swatch { flex: none; }
+      #journey-here .meta { margin: 4px 0 0; font-size: 12px; color: var(--mist); overflow-wrap: anywhere; }
+      #journey-here .via { margin: 7px 0 0; padding-top: 7px; border-top: 1px solid var(--line); font-size: 12px; color: var(--mist); }
+      #journey-here .via b { color: var(--ink); font-weight: 600; }
+      #journey-next h4 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--mist); display: flex; align-items: center; gap: 7px; }
+      #journey-next h4 small { margin-left: auto; font-weight: 400; }
+      #journey-next .hops { display: grid; gap: 3px; margin: 0 0 12px; }
+      .hop {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        padding: 7px 10px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        background: transparent;
+        text-align: left;
+      }
+      .hop:hover { background: var(--raised); }
+      .hop.guess { border-style: dashed; }
+      .hop .hop-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+      .hop .hop-rel { display: block; font-size: 11px; color: var(--mist); }
+      .hop .tag { flex: none; font-size: 10px; letter-spacing: 0.02em; padding: 1px 6px; border-radius: 999px; }
+      .hop .tag.fact { color: var(--function); border: 1px solid rgba(139, 227, 139, 0.4); }
+      .hop .tag.guess { color: var(--uncertain); border: 1px solid rgba(181, 140, 255, 0.45); }
+      .hop kbd { flex: none; margin-right: 4px; padding: 0 5px; border: 1px solid var(--line); border-radius: 5px; color: var(--mist); font: 11px var(--face); }
+      #journey-next .deadends { margin: 0 0 12px; padding: 9px 11px; border-radius: 10px; background: rgba(8, 14, 26, 0.5); font-size: 12px; color: var(--mist); }
+      #journey-next .deadends b { color: var(--ink); font-weight: 600; }
+      #journey-next .deadends code { color: var(--import); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; }
+      #journey-next .alts { display: grid; gap: 4px; margin-top: 8px; }
+      #journey-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 12px; border-top: 1px solid var(--line); }
+      #journey-step { font-size: 12px; color: var(--mist); }
+      #journey-controls .soft:disabled { opacity: 0.4; cursor: default; }
+      #journey-controls #journey-switch { margin-left: auto; }
+      .journey-start {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        padding: 9px 12px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: transparent;
+        text-align: left;
+      }
+      .journey-start:hover:not(:disabled) { background: var(--raised); }
+      .journey-start:disabled { opacity: 0.5; cursor: default; }
+      .journey-start b { font-weight: 600; font-size: 13px; }
+      .journey-start small { display: block; color: var(--mist); font-size: 11px; }
+
       @media (max-width: 900px) {
         #note, #request, .search kbd { display: none; }
         #lens { top: auto; bottom: 76px; max-height: 50vh; }
+        #journey { top: auto; left: 8px; right: 8px; bottom: 76px; width: auto; max-height: 56vh; }
         body:not(.lens-open) #lens { display: none; }
         #inspector {
           top: auto;
@@ -520,6 +606,25 @@
       <p class="hint">Click the arrow on a node, or double-click the node, to open or close it. Arrow keys move through the tree. Colored lines are calls, imports and inheritance between the nodes on screen. Select a node to light up its own.</p>
     </aside>
 
+    <aside id="journey" class="glass" aria-label="Guided journey" hidden>
+      <header id="journey-head">
+        <div>
+          <p id="journey-title"></p>
+          <p id="journey-lead"></p>
+        </div>
+        <button type="button" id="journey-close" aria-label="End journey">×</button>
+      </header>
+      <nav id="journey-trail" aria-label="Steps so far"></nav>
+      <section id="journey-here"></section>
+      <div id="journey-next"></div>
+      <footer id="journey-controls">
+        <button type="button" id="journey-back" class="soft" title="Previous step ([)">← Back</button>
+        <span id="journey-step"></span>
+        <button type="button" id="journey-forward" class="soft" title="Next step (])">Forward →</button>
+        <button type="button" id="journey-switch" class="soft">Other journeys</button>
+      </footer>
+    </aside>
+
     <section id="wave" class="glass" aria-live="polite" hidden>
       <span id="wave-text"></span>
       <button type="button" id="wave-replay">Replay</button>
@@ -570,6 +675,7 @@
       <button type="button" class="tool" id="zoom-in" aria-label="Zoom in" title="Zoom in (+)"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg></button>
       <button type="button" class="tool" id="fit" title="Fit everything (F)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg><span class="label">Fit</span></button>
       <button type="button" class="tool" id="entry" title="Go to entry points — where the program starts (S)"><svg viewBox="0 0 24 24"><path d="M6 4l13 8-13 8z" /></svg><span class="label">Start</span></button>
+      <button type="button" class="tool" id="guide" aria-pressed="false" title="Guided journey — step through recorded relationships (G)"><svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h11v16H6a2 2 0 0 0-2 2zM17 3h2a1 1 0 0 1 1 1v15" /></svg><span class="label">Guide</span></button>
       <i class="sep"></i>
       <button type="button" class="tool" id="expand-all" title="Open every node on screen one level (E)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M12 2v4M12 18v4M2 12h4M18 12h4" /></svg><span class="label">Open level</span></button>
       <button type="button" class="tool" id="collapse-all" title="Close everything back to the overview (C)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /><path d="M9 12h6" /></svg><span class="label">Close all</span></button>
