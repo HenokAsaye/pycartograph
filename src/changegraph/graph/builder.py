@@ -98,6 +98,7 @@ def _make_node(module_name: str, definition: Definition, used: set[str]) -> Node
         end_line=span.end_line,
         end_col=span.end_col,
         is_async=definition.is_async,
+        is_entrypoint=definition.is_entrypoint,
     )
 
 

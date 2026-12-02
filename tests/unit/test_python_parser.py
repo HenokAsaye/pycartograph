@@ -427,6 +427,44 @@ def test_long_chains_do_not_drop_the_module() -> None:
     ]
 
 
+def _by_name(extract, name: str):
+    return next(item for item in extract.definitions if item.name == name)
+
+
+def test_a_main_guard_marks_the_module_and_the_function_it_calls() -> None:
+    text = (
+        "def main():\n    pass\n\n\ndef other():\n    pass\n\n\n"
+        "if __name__ == '__main__':\n    main()\n"
+    )
+    extract = parse_source("app.py", text)
+
+    assert _by_name(extract, "app").is_entrypoint is True
+    assert _by_name(extract, "main").is_entrypoint is True
+    assert _by_name(extract, "other").is_entrypoint is False
+
+
+def test_a_main_guard_reads_the_function_wrapped_in_sys_exit() -> None:
+    text = (
+        "import sys\n\n\ndef run():\n    pass\n\n\n"
+        "if __name__ == '__main__':\n    sys.exit(run())\n"
+    )
+    extract = parse_source("app.py", text)
+
+    assert _by_name(extract, "run").is_entrypoint is True
+
+
+def test_a_module_without_a_guard_has_no_entry_point() -> None:
+    extract = parse_source("lib.py", "def helper():\n    pass\n")
+
+    assert all(item.is_entrypoint is False for item in extract.definitions)
+
+
+def test_a_dunder_main_file_is_an_entry_module() -> None:
+    extract = parse_source("pkg/__main__.py", "def go():\n    pass\n")
+
+    assert _by_name(extract, "__main__").is_entrypoint is True
+
+
 def test_the_module_contains_a_last_line_with_non_ascii_text() -> None:
     from changegraph.graph.builder import build_graph
 

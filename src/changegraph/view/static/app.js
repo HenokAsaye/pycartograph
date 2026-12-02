@@ -32,6 +32,7 @@ const COLOR = {
   ink: "#e9eef6",
   mist: "#8c9bb4",
   sheet: "#0e1726",
+  entry: "#ffc24b",
 };
 const FACE = '"Familjen Grotesk", system-ui, sans-serif';
 const BASE_R = { package: 24, module: 16, core: 9, class: 12, function: 8.5, method: 7.5 };
@@ -235,6 +236,12 @@ function load(payload, fileName, ticket) {
   note.textContent = fileName;
   note.classList.remove("failed");
   sheet.hidden = true;
+  const entryCount = graph.nodes.filter((node) => node.is_entrypoint).length;
+  const entryButton = $("#entry");
+  entryButton.disabled = entryCount === 0;
+  entryButton.title = entryCount === 0
+    ? "No entry point recorded — nothing runs under a __main__ guard here"
+    : `Go to ${entryCount} entry ${entryCount === 1 ? "point" : "points"} — where the program starts (S)`;
   $("#dock").hidden = false;
   search.disabled = false;
   search.value = "";
@@ -721,6 +728,34 @@ function revealMany(ids) {
     recompute();
   }
   return changed;
+}
+
+/* ---------- Entry points ---------- */
+
+function entryPointIds() {
+  return [...symbols.values()].filter((node) => node.is_entrypoint).map((node) => node.id);
+}
+
+function goToEntryPoints() {
+  if (!tree) {
+    return;
+  }
+  const ids = entryPointIds();
+  if (ids.length === 0) {
+    announce("No entry point is recorded in this graph.");
+    return;
+  }
+  // A function the __main__ guard calls is the place to start; fall back to
+  // the entry module when only a module is flagged.
+  const functions = ids.filter((id) => (symbols.get(id)?.kind ?? "module") !== "module");
+  const primary = functions[0] ?? ids[0];
+  revealMany(ids);
+  select(primary);
+  const live = ids.map((id) => bodyFor(id)).filter(Boolean).map((body) => body.id);
+  if (live.length) {
+    cam.fit = { until: now() + 1.6, ids: new Set(live), zoomIn: true };
+  }
+  announce(`${ids.length} entry ${ids.length === 1 ? "point" : "points"}. Starting at ${nameOf(primary)}.`);
 }
 
 /* ---------- Selection and focus ---------- */
@@ -1845,6 +1880,23 @@ function drawBodies() {
       ctx.fillStyle = COLOR.ink;
       ctx.fill();
     }
+    if (symbols.get(body.treeId)?.is_entrypoint) {
+      ctx.beginPath();
+      ctx.arc(body.x, body.y, r + 3 / k, 0, Math.PI * 2);
+      ctx.lineWidth = 2 / k;
+      ctx.strokeStyle = tint(COLOR.entry, 0.95);
+      ctx.stroke();
+      const bx = body.x - r * 0.72;
+      const by = body.y - r - 7 / k;
+      const s = 3.4 / k;
+      ctx.beginPath();
+      ctx.moveTo(bx - s, by - s);
+      ctx.lineTo(bx - s, by + s);
+      ctx.lineTo(bx + s, by);
+      ctx.closePath();
+      ctx.fillStyle = tint(COLOR.entry, 0.95);
+      ctx.fill();
+    }
   }
 }
 
@@ -2907,6 +2959,7 @@ $("#close-inspector").addEventListener("click", () => {
 $("#zoom-in").addEventListener("click", () => zoomBy(1.3));
 $("#zoom-out").addEventListener("click", () => zoomBy(1 / 1.3));
 $("#fit").addEventListener("click", fitAll);
+$("#entry").addEventListener("click", goToEntryPoints);
 $("#expand-all").addEventListener("click", expandLevel);
 $("#collapse-all").addEventListener("click", collapseAll);
 $("#shake").addEventListener("click", () => {
@@ -2966,6 +3019,8 @@ document.addEventListener("keydown", (event) => {
     search.focus();
   } else if (key === "f" || key === "F") {
     fitAll();
+  } else if (key === "s" || key === "S") {
+    goToEntryPoints();
   } else if (key === "+" || key === "=") {
     zoomBy(1.3);
   } else if (key === "-" || key === "_") {
@@ -3296,6 +3351,7 @@ function readGraph(payload) {
       kind: item.kind,
       name: item.name,
       is_async: item.is_async === true,
+      is_entrypoint: item.is_entrypoint === true,
       qualified_name: typeof item.qualified_name === "string" ? item.qualified_name : "",
       path: typeof item.path === "string" ? item.path : "",
       start_line: Number.isInteger(item.start_line) ? item.start_line : null,

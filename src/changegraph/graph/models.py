@@ -48,6 +48,7 @@ class Node:
     end_line: int
     end_col: int
     is_async: bool = False
+    is_entrypoint: bool = False
 
 
 @dataclass(frozen=True, slots=True)

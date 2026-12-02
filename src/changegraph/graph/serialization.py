@@ -41,7 +41,7 @@ def from_json(text: str) -> ProgramGraph:
 
 
 def _node_payload(node: Node) -> dict[str, object]:
-    return {
+    payload: dict[str, object] = {
         "id": node.id,
         "kind": node.kind,
         "name": node.name,
@@ -53,6 +53,11 @@ def _node_payload(node: Node) -> dict[str, object]:
         "end_col": node.end_col,
         "is_async": node.is_async,
     }
+    # An optional flag, written only when set so version-1 files without it
+    # still load (older nodes default to not being an entry point).
+    if node.is_entrypoint:
+        payload["is_entrypoint"] = True
+    return payload
 
 
 def _edge_payload(edge: Edge) -> dict[str, object]:
@@ -87,6 +92,7 @@ def _node_from(item: object) -> Node:
         end_line=_integer(data, "end_line"),
         end_col=_integer(data, "end_col"),
         is_async=_flag(data, "is_async"),
+        is_entrypoint=_optional_flag(data, "is_entrypoint"),
     )
 
 
@@ -159,6 +165,15 @@ def _integer(data: dict[str, Any], label: str) -> int:
 
 def _flag(data: dict[str, Any], label: str) -> bool:
     value = data.get(label)
+    if not isinstance(value, bool):
+        raise GraphError(f"graph json {label} must be a boolean")
+    return value
+
+
+def _optional_flag(data: dict[str, Any], label: str, default: bool = False) -> bool:
+    value = data.get(label)
+    if value is None:
+        return default
     if not isinstance(value, bool):
         raise GraphError(f"graph json {label} must be a boolean")
     return value
