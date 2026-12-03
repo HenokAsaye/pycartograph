@@ -66,6 +66,9 @@ htmlcov/
 /.zcode/
 /.zencoder/
 
+# Compiled native builder (optional; built by build_native.py)
+*.so
+
 # Local data and tool config
 /Henok
 /data/

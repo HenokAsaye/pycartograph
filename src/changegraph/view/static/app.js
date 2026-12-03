@@ -84,6 +84,12 @@ let symbols = new Map();
 let links = [];
 let outIndex = new Map();
 let inIndex = new Map();
+// The dependency-edge model is built lazily: the overview needs only the node
+// tree, so edge indexing is kept off the first-paint path and built on the
+// first interaction that needs it (or an idle tick after load), whichever is
+// first. pendingGraph holds the raw nodes and edges until then.
+let linksReady = false;
+let pendingGraph = null;
 let tree = null;
 let subtreeCache = new Map();
 let nameIndex = new Map();
@@ -231,8 +237,11 @@ function load(payload, fileName, ticket) {
   symbols = new Map(graph.nodes.map((node) => [node.id, node]));
   nameIndex = buildNameIndex(graph.nodes);
   sourceCache.clear();
-  links = dependencyLinks(graph.nodes, graph.edges);
-  indexLinks();
+  pendingGraph = { nodes: graph.nodes, edges: graph.edges };
+  links = [];
+  outIndex = new Map();
+  inIndex = new Map();
+  linksReady = false;
   tree = buildTree(graph.nodes, parents);
   subtreeCache = new Map();
   fileLabel = fileName;
@@ -243,11 +252,7 @@ function load(payload, fileName, ticket) {
   cam.k = cam.tk = 1;
   cam.fit = { until: now() + 1.2, ids: null, zoomIn: true };
 
-  const files = [...symbols.values()].filter((node) => node.kind === "module").length;
-  $("#counts").innerHTML = "";
-  const big = document.createElement("strong");
-  big.textContent = graph.nodes.length.toLocaleString();
-  $("#counts").append(big, `symbols in ${files.toLocaleString()} ${files === 1 ? "file" : "files"}, ${links.length.toLocaleString()} relationships`);
+  updateCounts();
   note.textContent = fileName;
   note.classList.remove("failed");
   sheet.hidden = true;
@@ -273,6 +278,51 @@ function load(payload, fileName, ticket) {
       }
     }, 1600);
   }
+  scheduleHydrate(ticket);
+}
+
+// Build the dependency-edge model now if it has not been built yet. Cheap and
+// idempotent, so interaction handlers call it freely before touching edges.
+function ensureLinks() {
+  if (linksReady || !pendingGraph) {
+    return;
+  }
+  links = dependencyLinks(pendingGraph.nodes, pendingGraph.edges);
+  indexLinks();
+  linksReady = true;
+  updateCounts();
+}
+
+// Build the edge model on an idle tick after first paint, then fold the edges
+// into the current view. An interaction may call ensureLinks sooner.
+function scheduleHydrate(ticket) {
+  const run = () => {
+    if (ticket !== generation || linksReady) {
+      return;
+    }
+    ensureLinks();
+    if (tree) {
+      rebuildEdges();
+      if (impact) {
+        mapImpact();
+      }
+    }
+  };
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(run, { timeout: 600 });
+  } else {
+    window.setTimeout(run, 0);
+  }
+}
+
+function updateCounts() {
+  const files = [...symbols.values()].filter((node) => node.kind === "module").length;
+  const fileText = `${files.toLocaleString()} ${files === 1 ? "file" : "files"}`;
+  const relationships = linksReady ? `, ${links.length.toLocaleString()} relationships` : "";
+  $("#counts").innerHTML = "";
+  const big = document.createElement("strong");
+  big.textContent = symbols.size.toLocaleString();
+  $("#counts").append(big, `symbols in ${fileText}${relationships}`);
 }
 
 function resetView() {
@@ -701,6 +751,7 @@ function expand(id, quiet) {
   if (!canExpand(id) || expanded.has(id)) {
     return;
   }
+  ensureLinks();
   expanded.add(id);
   recompute(id);
   if (!quiet) {
@@ -916,6 +967,7 @@ function centerOn(id) {
 }
 
 function select(id) {
+  ensureLinks();
   selected = id;
   pickedEdge = null;
   refreshFocus();
@@ -1032,6 +1084,7 @@ function changeSet(id) {
 }
 
 function computeImpact(changed) {
+  ensureLinks();
   const hits = new Map();
   for (const id of changed) {
     hits.set(id, { cls: "changed", hop: 0, from: null, link: null });
@@ -1079,6 +1132,7 @@ function simulate(id) {
 }
 
 function playRecorded() {
+  ensureLinks();
   const changed = new Set([...symbols.values()].filter((node) => node.mark === "changed").map((node) => node.id));
   const walked = computeImpact(changed);
   const hits = new Map();
@@ -3238,6 +3292,7 @@ function startJourney(type, startId) {
   if (!tree || !JOURNEY_TYPES[type]) {
     return;
   }
+  ensureLinks();
   const start = journeyStartNode(type, startId);
   if (!start) {
     journeyChooser(type === "startup" ? "No entry point is recorded in this graph." : "Select a symbol first, then start this journey.");
@@ -3318,6 +3373,7 @@ function openGuide() {
   if (!tree) {
     return;
   }
+  ensureLinks();
   if (journey || !$("#journey").hidden) {
     endJourney();
     return;
@@ -3886,6 +3942,7 @@ function applyFilters() {
   if (!tree) {
     return;
   }
+  ensureLinks();
   rebuildEdges();
   if (impact && !impact.recorded) {
     const hits = computeImpact(impact.changed);
