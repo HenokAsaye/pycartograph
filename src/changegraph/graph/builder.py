@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
 
 from changegraph.graph import native
@@ -26,13 +27,17 @@ def build_graph(
     Resolution edges keep the order they were given. ``CONTAINS`` edges follow
     source order. A syntax-error extract with no definitions adds nothing.
 
-    The native builder is used when it was compiled; it produces the same graph
-    as the pure Python path, which is used otherwise.
+    The pure Python builder is the default. Setting ``CODEGRAPH_NATIVE_BUILDER=1``
+    opts into the compiled builder when it was built; it produces the same graph.
     """
 
-    if native.build is not None:
+    if _native_requested() and native.build is not None:
         return _build_graph_native(extracts, resolutions)
     return _build_graph_python(extracts, resolutions)
+
+
+def _native_requested() -> bool:
+    return os.environ.get("CODEGRAPH_NATIVE_BUILDER") == "1"
 
 
 def _build_graph_native(

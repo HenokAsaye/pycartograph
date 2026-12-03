@@ -1,8 +1,8 @@
 """Access to the optional native builder.
 
 ``build`` is the compiled extension's entry point when it was built, and
-``None`` otherwise. builder.py uses it when present and falls back to the pure
-Python construction, so the extension is a speed-up, never a requirement.
+``None`` otherwise. The pure Python builder is the default; builder.py uses this
+one only when ``CODEGRAPH_NATIVE_BUILDER=1`` opts into it and it was built.
 """
 
 from __future__ import annotations

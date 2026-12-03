@@ -1,9 +1,9 @@
 """Compile the optional native graph builder in place.
 
 Run ``python build_native.py`` with a C++ compiler and pybind11 available.
-The resulting extension lands beside builder.py; builder.py imports it when
-present and falls back to pure Python otherwise, so this step is never
-required to use CodeGraph. It only makes graph construction faster.
+The resulting extension lands beside builder.py. The pure Python builder is the
+default; set ``CODEGRAPH_NATIVE_BUILDER=1`` to opt into this one once built.
+This step is never required to use CodeGraph.
 """
 
 from __future__ import annotations
