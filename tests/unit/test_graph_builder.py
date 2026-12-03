@@ -270,3 +270,74 @@ def test_json_rejects_a_broken_graph() -> None:
         from_json('{"version": 2, "nodes": [], "edges": []}')
     with pytest.raises(GraphError, match="not valid"):
         from_json("{")
+
+
+_DOC_SOURCE = '''\
+"""Module summary.
+
+A second paragraph that should not be recorded.
+"""
+
+
+class Service(Base):
+    """A running service."""
+
+    def start(self, port: int = 8080) -> bool:
+        """Start the service."""
+        return True
+
+
+def plain(a, b):
+    return a + b
+'''
+
+
+def test_signature_and_doc_are_recorded_from_the_ast() -> None:
+    extract = parse_source("app.py", _DOC_SOURCE)
+    graph = build_graph([extract])
+    by_name = {node.qualified_name: node for node in graph.nodes}
+
+    # A function with annotations records a full signature and its docstring.
+    start = by_name["app.Service.start"]
+    assert start.signature == "def start(self, port: int=8080) -> bool"
+    assert start.doc == "Start the service."
+
+    # The class records a signature with its bases and its docstring.
+    assert by_name["app.Service"].signature == "class Service(Base)"
+    assert by_name["app.Service"].doc == "A running service."
+
+    # The module has no signature; its doc is the first paragraph only.
+    assert by_name["app"].signature == ""
+    assert by_name["app"].doc == "Module summary."
+
+    # A function without annotations or a docstring records neither doc nor return.
+    plain = by_name["app.plain"]
+    assert plain.signature == "def plain(a, b)"
+    assert plain.doc == ""
+
+
+def test_signature_and_doc_round_trip_and_are_omitted_when_empty() -> None:
+    extract = parse_source("app.py", _DOC_SOURCE)
+    graph = build_graph([extract])
+
+    assert from_json(to_json(graph)) == graph
+
+    payload = json.loads(to_json(graph))
+    nodes = {node["qualified_name"]: node for node in payload["nodes"]}
+    # Present only where recorded; omitted (not written as "") otherwise.
+    assert nodes["app.Service.start"]["signature"] == "def start(self, port: int=8080) -> bool"
+    assert nodes["app.Service.start"]["doc"] == "Start the service."
+    assert "signature" not in nodes["app"]
+    assert "doc" not in nodes["app.plain"]
+
+
+def test_a_version_1_file_without_signature_or_doc_still_loads() -> None:
+    extract = parse_source("app.py", _DOC_SOURCE)
+    payload = json.loads(to_json(build_graph([extract])))
+    for node in payload["nodes"]:
+        node.pop("signature", None)
+        node.pop("doc", None)
+
+    restored = from_json(json.dumps(payload))
+
+    assert all(node.signature == "" and node.doc == "" for node in restored.nodes)
