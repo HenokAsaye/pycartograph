@@ -88,6 +88,7 @@ let tree = null;
 let subtreeCache = new Map();
 let nameIndex = new Map();
 let sourceEnabled = false;
+let repoName = "";
 const sourceCache = new Map();
 let sourceTicket = 0;
 
@@ -171,8 +172,12 @@ fetch("/capabilities.json")
   .then((response) => (response.ok ? response.json() : null))
   .then((caps) => {
     sourceEnabled = Boolean(caps && caps.source);
-    if (sourceEnabled && selected) {
-      showDetail(selected);
+    repoName = caps && typeof caps.repository === "string" ? caps.repository : "";
+    if (tree) {
+      renderContext();
+      if (sourceEnabled && selected) {
+        showDetail(selected);
+      }
     }
   })
   .catch(() => {});
@@ -259,6 +264,7 @@ function load(payload, fileName, ticket) {
   showRequest(graph.request);
   hideInspector();
   wave.hidden = true;
+  renderContext();
   announce(`${fileName} open. ${graph.nodes.length} symbols.`);
   if (graph.nodes.some((node) => node.mark)) {
     window.setTimeout(() => {
@@ -330,6 +336,7 @@ function showMessage(text, failed) {
   hideInspector();
   wave.hidden = true;
   showRequest(null);
+  renderContext();
 }
 
 /* ---------- Hierarchy ---------- */
@@ -913,6 +920,7 @@ function select(id) {
   pickedEdge = null;
   refreshFocus();
   showDetail(id);
+  renderContext();
   announce(`${nameOf(id)} selected.`);
 }
 
@@ -925,6 +933,7 @@ function clearSelection() {
   } else {
     hideInspector();
   }
+  renderContext();
 }
 
 function anchorBody() {
@@ -2823,6 +2832,7 @@ function showEdge(edge) {
   }
   box.append(head, list);
   fillImpact();
+  renderContext();
 }
 
 function showImpactOnly() {
@@ -3293,6 +3303,9 @@ function endJourney() {
   if (guide) {
     guide.setAttribute("aria-pressed", "false");
   }
+  if (tree) {
+    renderContext();
+  }
 }
 
 function journeyPick(n) {
@@ -3593,6 +3606,120 @@ function journeyChooser(reason) {
   $("#journey-step").textContent = "";
   $("#journey-back").disabled = true;
   $("#journey-forward").disabled = true;
+  renderContext();
+}
+
+/* ---------- Context bar ---------- */
+
+/* The always-visible "where am I?" strip. It states the level
+   (repository, module, symbol or relationship), the path to the current
+   place, any active journey, and the relationship filters in force, so a
+   reader — or an agent — can always tell where they are and what they see. */
+
+function renderContext() {
+  const bar = $("#where");
+  if (!tree) {
+    bar.hidden = true;
+    document.body.classList.remove("has-context");
+    return;
+  }
+  bar.hidden = false;
+  document.body.classList.add("has-context");
+
+  const levelEl = $("#where-level");
+  const path = $("#where-path");
+  path.replaceChildren();
+
+  const selId = selected && tree.has(selected) ? selected : "";
+  let level = "repository";
+  let moduleId = null;
+  if (pickedEdge) {
+    level = "relationship";
+  } else if (selId) {
+    const item = tree.get(selId);
+    if (item.kind === "module") {
+      level = "module";
+      moduleId = selId;
+    } else if (item.kind === "package" || item.kind === "root") {
+      level = "repository";
+    } else {
+      level = "symbol";
+      moduleId = [selId, ...ancestorsOf(selId).reverse()].find((id) => tree.get(id)?.kind === "module") ?? null;
+    }
+  }
+  levelEl.className = level;
+  levelEl.textContent = { repository: "Repository", module: "Module", symbol: "Symbol", relationship: "Relationship" }[level];
+
+  const sep = () => {
+    const s = document.createElement("span");
+    s.className = "sep";
+    s.textContent = "›";
+    return s;
+  };
+  const seg = (text, onClick, current) => {
+    const el = document.createElement(onClick ? "button" : "span");
+    el.className = current ? "seg current" : "seg";
+    el.textContent = text;
+    el.title = text;
+    if (onClick) {
+      el.type = "button";
+      el.addEventListener("click", onClick);
+    }
+    return el;
+  };
+
+  const repoLabel = repoName || fileLabel || "Repository";
+  path.append(seg(repoLabel, () => { clearSelection(); collapseAll(); }, level === "repository" && !selId));
+
+  if (pickedEdge) {
+    path.append(sep());
+    const a = nameOf(bodies.get(pickedEdge.a).treeId);
+    const b = nameOf(bodies.get(pickedEdge.b).treeId);
+    path.append(seg(`${a} ${VERB[pickedEdge.kind]} ${b}`, null, true));
+  } else {
+    if (moduleId) {
+      path.append(sep());
+      const here = moduleId === selId;
+      path.append(seg(nameOf(moduleId), here ? null : () => focusOn(moduleId), here));
+    }
+    if (selId && selId !== moduleId && tree.get(selId).kind !== "root") {
+      path.append(sep());
+      path.append(seg(nameOf(selId), null, true));
+    }
+  }
+
+  const journeyEl = $("#where-journey");
+  if (journey) {
+    journeyEl.hidden = false;
+    journeyEl.textContent = `· ${JOURNEY_TYPES[journey.type].title}, step ${journey.stack.length}`;
+  } else {
+    journeyEl.hidden = true;
+  }
+
+  renderContextFilters();
+}
+
+function renderContextFilters() {
+  const el = $("#where-filters");
+  el.replaceChildren();
+  const kindLabel = { CALLS: "Calls", IMPORTS: "Imports", INHERITS: "Inherits" };
+  const kinds = LINK_KINDS.filter((k) => filters.kinds.has(k)).map((k) => kindLabel[k]);
+  const states = ["resolved", "candidate", "unresolved"].filter((s) => filters.states.has(s));
+  const dir = { both: "both ways", out: "dependencies", in: "dependents" }[direction];
+  const parts = [
+    kinds.length === 3 ? "all relationships" : kinds.length ? kinds.join(" · ") : "no relationships",
+    states.length === 3 ? "all certainty" : states.length ? states.join(" · ") : "none shown",
+    `${dir} · ${depth} step${depth === 1 ? "" : "s"}`,
+  ];
+  parts.forEach((text, index) => {
+    if (index > 0) {
+      const pipe = document.createElement("span");
+      pipe.className = "pipe";
+      pipe.textContent = "|";
+      el.append(pipe);
+    }
+    el.append(text);
+  });
 }
 
 /* ---------- Controls ---------- */
@@ -3602,10 +3729,12 @@ $("#states").addEventListener("change", applyFilters);
 $("#direction").addEventListener("change", (event) => {
   direction = event.target.value;
   refreshFocus();
+  renderContext();
 });
 $("#depth").addEventListener("change", (event) => {
   depth = Number(event.target.value);
   refreshFocus();
+  renderContext();
 });
 $("#toggle-lens").addEventListener("click", () => {
   const phone = window.matchMedia("(max-width: 900px)").matches;
@@ -3613,10 +3742,7 @@ $("#toggle-lens").addEventListener("click", () => {
   $("#toggle-lens").setAttribute("aria-pressed", String(open));
 });
 $("#close-inspector").addEventListener("click", () => {
-  selected = "";
-  pickedEdge = null;
-  refreshFocus();
-  hideInspector();
+  clearSelection();
 });
 $("#zoom-in").addEventListener("click", () => zoomBy(1.3));
 $("#zoom-out").addEventListener("click", () => zoomBy(1 / 1.3));
@@ -3775,6 +3901,7 @@ function applyFilters() {
   } else if (pickedEdge) {
     showEdge(pickedEdge);
   }
+  renderContext();
 }
 
 reduceMotion.addEventListener("change", () => {
