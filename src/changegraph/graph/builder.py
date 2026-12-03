@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from changegraph.graph import native
 from changegraph.graph.models import Edge, EdgeKind, Evidence, GraphError, Node, ProgramGraph
 from changegraph.symbols.models import Definition, ModuleExtract, Resolution, SymbolRef
 
@@ -24,7 +25,97 @@ def build_graph(
 
     Resolution edges keep the order they were given. ``CONTAINS`` edges follow
     source order. A syntax-error extract with no definitions adds nothing.
+
+    The native builder is used when it was compiled; it produces the same graph
+    as the pure Python path, which is used otherwise.
     """
+
+    if native.build is not None:
+        return _build_graph_native(extracts, resolutions)
+    return _build_graph_python(extracts, resolutions)
+
+
+def _build_graph_native(
+    extracts: Sequence[ModuleExtract],
+    resolutions: Sequence[Resolution],
+) -> ProgramGraph:
+    assert native.build is not None
+    def_rows = [
+        (
+            extract.module_name,
+            definition.kind,
+            definition.name,
+            definition.qualified_name,
+            definition.span.path,
+            definition.span.start_line,
+            definition.span.start_col,
+            definition.span.end_line,
+            definition.span.end_col,
+            definition.parent is not None,
+            definition.parent or "",
+            definition.is_async,
+            definition.is_entrypoint,
+        )
+        for extract in extracts
+        for definition in extract.definitions
+    ]
+    resolution_rows = [
+        (
+            resolution.kind,
+            resolution.state,
+            resolution.method,
+            resolution.path,
+            resolution.line,
+            resolution.detail,
+            _ref_row(resolution.owner),
+            [_ref_row(target) for target in resolution.targets],
+        )
+        for resolution in resolutions
+    ]
+    node_rows, edge_rows = native.build(def_rows, resolution_rows)
+    nodes = tuple(
+        Node(
+            id=row[0],
+            kind=row[1],
+            name=row[2],
+            qualified_name=row[3],
+            path=row[4],
+            start_line=row[5],
+            start_col=row[6],
+            end_line=row[7],
+            end_col=row[8],
+            is_async=row[9],
+            is_entrypoint=row[10],
+        )
+        for row in node_rows
+    )
+    edges = tuple(
+        Edge(
+            kind=row[0],
+            source_id=row[1],
+            target_id=row[2],
+            candidate_ids=tuple(row[3]),
+            evidence=Evidence(
+                path=row[4],
+                line=row[5],
+                method=row[6],
+                state=row[7],
+                detail=row[8],
+            ),
+        )
+        for row in edge_rows
+    )
+    return ProgramGraph(nodes, edges)
+
+
+def _ref_row(ref: SymbolRef) -> tuple[str, str, int, int]:
+    return (ref.qualified_name, ref.path, ref.start_line, ref.start_col)
+
+
+def _build_graph_python(
+    extracts: Sequence[ModuleExtract],
+    resolutions: Sequence[Resolution],
+) -> ProgramGraph:
 
     items = [
         (extract.module_name, definition)
