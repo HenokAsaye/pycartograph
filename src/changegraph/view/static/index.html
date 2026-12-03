@@ -298,6 +298,10 @@
       #detail-fields { display: grid; grid-template-columns: 6.5rem 1fr; gap: 4px 10px; margin: 0 0 12px; font-size: 13px; }
       #detail-fields dt { color: var(--mist); }
       #detail-fields dd { margin: 0; overflow-wrap: anywhere; }
+      #recorded { margin: 0 0 12px; display: grid; gap: 8px; }
+      .recorded-label { margin: 0 0 3px; font-size: 11px; letter-spacing: 0.02em; color: var(--mist); }
+      #recorded-signature-text { margin: 0; padding: 7px 9px; border-radius: 7px; background: rgba(255, 255, 255, 0.04); font: 12px/1.5 ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
+      #recorded-doc-text { margin: 0; font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
       #actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
       #actions button, .soft {
         min-height: 34px;
@@ -696,6 +700,16 @@
       <h2 id="detail-title"></h2>
       <p id="detail-kind"></p>
       <dl id="detail-fields"></dl>
+      <section id="recorded" hidden>
+        <div id="recorded-signature" hidden>
+          <p class="recorded-label">Signature — recorded from the AST</p>
+          <pre id="recorded-signature-text"></pre>
+        </div>
+        <div id="recorded-doc" hidden>
+          <p class="recorded-label">Docstring — first paragraph, recorded verbatim</p>
+          <p id="recorded-doc-text"></p>
+        </div>
+      </section>
       <div id="actions"></div>
       <p id="source-note" hidden></p>
       <section id="source" aria-label="Source" hidden>
