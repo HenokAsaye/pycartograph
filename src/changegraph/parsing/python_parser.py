@@ -257,6 +257,7 @@ class _Extractor:
                 span=_module_span(self.path, self.text),
                 parent=None,
                 is_entrypoint=self.is_entry_module,
+                doc=_docstring(node),
             )
         )
         _queue_nodes(node.body, work)
@@ -304,6 +305,8 @@ class _Extractor:
                 parent=self.stack[-1][1],
                 bases=tuple(_safe_unparse(base) for base in node.bases),
                 keywords=_class_keywords(node),
+                signature=_class_signature(node),
+                doc=_docstring(node),
             )
         )
         self.stack.append(("class", qualified_name))
@@ -322,6 +325,8 @@ class _Extractor:
                 parent=parent_name,
                 is_async=is_async,
                 is_entrypoint=is_entrypoint,
+                signature=_function_signature(node, is_async=is_async),
+                doc=_docstring(node),
             )
         )
         self.stack.append((kind, qualified_name))
@@ -471,6 +476,40 @@ def _safe_unparse(node: ast.AST) -> str:
         return ast.unparse(node)
     except RecursionError:
         return type(node).__name__
+
+
+_DOC_LIMIT = 200
+
+
+def _docstring(node: ast.Module | _Scoped) -> str:
+    """The first paragraph of the docstring, whitespace-collapsed and truncated.
+
+    Empty when the node has no docstring. Recorded verbatim; nothing is invented.
+    """
+
+    raw = ast.get_docstring(node, clean=True)
+    if not raw:
+        return ""
+    paragraph = " ".join(raw.strip().split("\n\n", 1)[0].split())
+    if len(paragraph) > _DOC_LIMIT:
+        paragraph = paragraph[: _DOC_LIMIT - 1].rstrip() + "…"
+    return paragraph
+
+
+def _function_signature(node: _Function, *, is_async: bool) -> str:
+    prefix = "async def" if is_async else "def"
+    signature = f"{prefix} {node.name}({_safe_unparse(node.args)})"
+    if node.returns is not None:
+        signature += f" -> {_safe_unparse(node.returns)}"
+    return signature
+
+
+def _class_signature(node: ast.ClassDef) -> str:
+    parts = [_safe_unparse(base) for base in node.bases]
+    parts.extend(_class_keywords(node))
+    if parts:
+        return f"class {node.name}({', '.join(parts)})"
+    return f"class {node.name}"
 
 
 def _class_keywords(node: ast.ClassDef) -> tuple[str, ...]:

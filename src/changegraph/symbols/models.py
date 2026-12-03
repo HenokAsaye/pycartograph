@@ -27,6 +27,8 @@ class Definition:
     keywords: tuple[str, ...] = ()
     is_async: bool = False
     is_entrypoint: bool = False
+    signature: str = ""
+    doc: str = ""
 
 
 @dataclass(frozen=True, slots=True)
