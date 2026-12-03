@@ -209,14 +209,23 @@ def view(
         Path | None,
         typer.Option(
             "--root",
-            help="Repository folder to read source text from. Only files under it are served.",
+            help="Repository folder to read source text from. Only files under it are "
+            "served. The default is the current directory; pass --no-source to serve none.",
         ),
     ] = None,
+    no_source: Annotated[
+        bool,
+        typer.Option("--no-source", help="Do not serve any source text, only the graph."),
+    ] = False,
 ) -> None:
     """Open the local page that draws a version 1 graph JSON file."""
 
     if graph is not None and not graph.is_file():
         _fail(f"No graph file at {graph}.")
+    if no_source:
+        root = None
+    elif root is None:
+        root = Path.cwd()
     if root is not None and not root.is_dir():
         _fail(f"No folder at {root}.")
     viewer = Viewer(graph, port=port, root=root)

@@ -93,7 +93,12 @@ def _handler(graph: Path | None, root: Path | None) -> type[BaseHTTPRequestHandl
                 self._send(graph.read_bytes(), "application/json; charset=utf-8")
                 return
             if path == "/capabilities.json":
-                body = json.dumps({"source": root is not None}).encode("utf-8")
+                body = json.dumps(
+                    {
+                        "source": root is not None,
+                        "repository": root.name if root is not None else "",
+                    }
+                ).encode("utf-8")
                 self._send(body, "application/json; charset=utf-8")
                 return
             if path == "/source":

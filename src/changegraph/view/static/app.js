@@ -88,6 +88,7 @@ let tree = null;
 let subtreeCache = new Map();
 let nameIndex = new Map();
 let sourceEnabled = false;
+let repoName = "";
 const sourceCache = new Map();
 let sourceTicket = 0;
 
@@ -119,6 +120,9 @@ let impact = null;
 let bodyHits = new Map();
 let impactEdges = new Map();
 let trails = [];
+
+let journey = null;
+let journeyHopButtons = [];
 
 const cam = { x: 0, y: 0, k: 1, tx: 0, ty: 0, tk: 1, follow: "", followUntil: 0, fit: null };
 const widths = new Map();
@@ -168,8 +172,12 @@ fetch("/capabilities.json")
   .then((response) => (response.ok ? response.json() : null))
   .then((caps) => {
     sourceEnabled = Boolean(caps && caps.source);
-    if (sourceEnabled && selected) {
-      showDetail(selected);
+    repoName = caps && typeof caps.repository === "string" ? caps.repository : "";
+    if (tree) {
+      renderContext();
+      if (sourceEnabled && selected) {
+        showDetail(selected);
+      }
     }
   })
   .catch(() => {});
@@ -256,6 +264,7 @@ function load(payload, fileName, ticket) {
   showRequest(graph.request);
   hideInspector();
   wave.hidden = true;
+  renderContext();
   announce(`${fileName} open. ${graph.nodes.length} symbols.`);
   if (graph.nodes.some((node) => node.mark)) {
     window.setTimeout(() => {
@@ -286,6 +295,7 @@ function resetView() {
   bodyHits = new Map();
   impactEdges = new Map();
   trails = [];
+  endJourney();
 }
 
 function buildNameIndex(nodes) {
@@ -326,6 +336,7 @@ function showMessage(text, failed) {
   hideInspector();
   wave.hidden = true;
   showRequest(null);
+  renderContext();
 }
 
 /* ---------- Hierarchy ---------- */
@@ -891,6 +902,10 @@ function focusOn(id) {
   }
   reveal(id);
   select(id);
+  centerOn(id);
+}
+
+function centerOn(id) {
   const body = bodyFor(id);
   if (body) {
     cam.follow = body.id;
@@ -905,6 +920,7 @@ function select(id) {
   pickedEdge = null;
   refreshFocus();
   showDetail(id);
+  renderContext();
   announce(`${nameOf(id)} selected.`);
 }
 
@@ -917,6 +933,7 @@ function clearSelection() {
   } else {
     hideInspector();
   }
+  renderContext();
 }
 
 function anchorBody() {
@@ -1338,9 +1355,10 @@ function bounds(ids) {
 function freeArea() {
   const area = { x1: 0, y1: 72, x2: W, y2: H - 80 };
   if (W > 900) {
-    const lensPanel = $("#lens");
-    if (visiblePanel(lensPanel)) {
-      area.x1 = lensPanel.getBoundingClientRect().right;
+    const journeyPanel = $("#journey");
+    const leftPanel = journey && !journeyPanel.hidden ? journeyPanel : $("#lens");
+    if (visiblePanel(leftPanel)) {
+      area.x1 = leftPanel.getBoundingClientRect().right;
     }
     if (!inspector.hidden) {
       area.x2 = inspector.getBoundingClientRect().left;
@@ -2339,6 +2357,16 @@ function showDetail(id) {
   }
   action("Open its neighbors", () => openNeighbors(id));
   action("Center", () => focusOn(id));
+  if (node && (node.kind === "function" || node.kind === "method")) {
+    action("Follow the calls", () => startJourney("follow-calls", id));
+  }
+  if (node && node.kind === "class") {
+    action("Explore this class", () => startJourney("class", id));
+  }
+  if (node && node.kind === "module") {
+    action("Tour this module", () => startJourney("module", id));
+  }
+  action("Who depends on this", () => startJourney("dependents", id));
 
   showSource(node);
   $("#neighborhood").hidden = false;
@@ -2804,6 +2832,7 @@ function showEdge(edge) {
   }
   box.append(head, list);
   fillImpact();
+  renderContext();
 }
 
 function showImpactOnly() {
@@ -3037,6 +3066,662 @@ function pickHit(id) {
   focusOn(id);
 }
 
+/* ---------- Guided journeys ---------- */
+
+/* A journey is a step-by-step walk over recorded relationships. Every hop it
+   offers comes from an edge or CONTAINS link that is actually in the loaded
+   graph: resolved edges and structure are facts; candidate edges are shown as
+   guesses and never dressed up as verified. When a walk cannot continue the
+   panel says why and offers journeys the data does support. */
+
+const JOURNEY_TYPES = {
+  startup: {
+    title: "Application startup",
+    lead: "Begin where the program runs, then follow one recorded call at a time.",
+    hops: (id) => callHops(id, "out"),
+    empty: "Nothing this entry point calls could be resolved to a definition in this graph.",
+  },
+  "follow-calls": {
+    title: "Follow the calls",
+    lead: "Step forward through the functions this one calls. This is call structure, not data flow.",
+    hops: (id) => callHops(id, "out"),
+    empty: "No resolved call leaves here.",
+  },
+  dependents: {
+    title: "Who depends on this",
+    lead: "Walk back through code that calls or imports this. Structural dependence — not a prediction that anything breaks.",
+    hops: (id) => dependentHops(id),
+    empty: "Nothing recorded in this graph calls or imports this.",
+  },
+  module: {
+    title: "Understand a module",
+    lead: "See what a file contains, then what it imports and who leans on it.",
+    hops: (id) => moduleHops(id),
+    empty: "This file has no contained symbols and no recorded imports or callers.",
+  },
+  class: {
+    title: "Explore a class",
+    lead: "Walk a class: its bases, subclasses, methods, and the code that calls them.",
+    hops: (id) => classHops(id),
+    empty: "This class has no recorded bases, subclasses, methods or callers.",
+  },
+};
+
+const HOP_LIMIT = 24;
+
+// Aggregate one kind of edge over everything inside `id`, to or from symbols
+// outside it. Dedupe by the other end, preferring a resolved edge over a
+// candidate. Unresolved call/import names are returned separately: they are
+// recorded facts the walk cannot follow, because no definition was matched.
+function gatherLinks(id, kind, dir) {
+  const own = subtree(id);
+  const hits = new Map();
+  const unresolved = new Set();
+  for (const symbolId of own) {
+    const pool = dir === "out" ? outIndex.get(symbolId) : inIndex.get(symbolId);
+    for (const link of pool ?? []) {
+      if (link.kind !== kind) {
+        continue;
+      }
+      if (!link.target) {
+        if (dir === "out" && link.detail) {
+          unresolved.add(link.detail);
+        }
+        continue;
+      }
+      const other = dir === "out" ? link.target : link.source;
+      if (own.has(other)) {
+        continue;
+      }
+      const prev = hits.get(other);
+      if (!prev || (link.state === "resolved" && prev.state !== "resolved")) {
+        hits.set(other, { state: link.state, evidence: link.evidence });
+      }
+    }
+  }
+  return { hits, unresolved };
+}
+
+function linkHops(id, kind, dir, relation) {
+  const { hits, unresolved } = gatherLinks(id, kind, dir);
+  const hops = [...hits.entries()]
+    .filter(([other]) => tree.has(other))
+    .map(([other, info]) => ({ id: other, relation, kind, state: info.state, evidence: info.evidence }));
+  hops.sort((a, b) => (a.state === b.state ? nameOf(a.id).localeCompare(nameOf(b.id)) : a.state === "resolved" ? -1 : 1));
+  return { hops, unresolved: [...unresolved] };
+}
+
+function structureHops(id, kinds, relation) {
+  const item = tree.get(id);
+  const hops = [];
+  for (const childId of item.children) {
+    const child = tree.get(childId);
+    if (!child.symbol || !kinds.includes(child.kind)) {
+      continue;
+    }
+    hops.push({
+      id: childId,
+      relation,
+      kind: "CONTAINS",
+      state: "structure",
+      evidence: { path: child.symbol.path, line: child.symbol.start_line, method: "" },
+    });
+  }
+  return hops;
+}
+
+function callHops(id, dir) {
+  const got = linkHops(id, "CALLS", dir, dir === "out" ? "calls" : "called by");
+  return {
+    groups: [{ label: dir === "out" ? "Calls" : "Called by", hops: got.hops }],
+    unresolved: got.unresolved,
+  };
+}
+
+function dependentHops(id) {
+  const calls = linkHops(id, "CALLS", "in", "called by");
+  const imports = linkHops(id, "IMPORTS", "in", "imported by");
+  return {
+    groups: [
+      { label: "Called by", hops: calls.hops },
+      { label: "Imported by", hops: imports.hops },
+    ],
+    unresolved: [],
+  };
+}
+
+function moduleHops(id) {
+  const contains = structureHops(id, ["class", "function"], "defines");
+  const imports = linkHops(id, "IMPORTS", "out", "imports");
+  const importedBy = linkHops(id, "IMPORTS", "in", "imported by");
+  const calledBy = linkHops(id, "CALLS", "in", "called by");
+  return {
+    groups: [
+      { label: "Defines", hops: contains },
+      { label: "Imports", hops: imports.hops },
+      { label: "Imported by", hops: importedBy.hops },
+      { label: "Called by", hops: calledBy.hops },
+    ],
+    unresolved: imports.unresolved,
+  };
+}
+
+function classHops(id) {
+  const bases = linkHops(id, "INHERITS", "out", "inherits from");
+  const subs = linkHops(id, "INHERITS", "in", "subclassed by");
+  const methods = structureHops(id, ["method", "function"], "defines method");
+  const callers = linkHops(id, "CALLS", "in", "calls a method here");
+  return {
+    groups: [
+      { label: "Bases", hops: bases.hops },
+      { label: "Subclasses", hops: subs.hops },
+      { label: "Methods", hops: methods },
+      { label: "Callers of its methods", hops: callers.hops },
+    ],
+    unresolved: [],
+  };
+}
+
+function journeyStartNode(type, startId) {
+  if (type === "startup") {
+    const ids = entryPointIds();
+    if (ids.length === 0) {
+      return null;
+    }
+    const functions = ids.filter((id) => (symbols.get(id)?.kind ?? "module") !== "module");
+    return functions[0] ?? ids[0];
+  }
+  return startId && tree.has(startId) ? startId : null;
+}
+
+function startJourney(type, startId) {
+  if (!tree || !JOURNEY_TYPES[type]) {
+    return;
+  }
+  const start = journeyStartNode(type, startId);
+  if (!start) {
+    journeyChooser(type === "startup" ? "No entry point is recorded in this graph." : "Select a symbol first, then start this journey.");
+    return;
+  }
+  journey = { type, stack: [], forward: [] };
+  document.body.classList.add("journey-on");
+  $("#guide").setAttribute("aria-pressed", "true");
+  journeyStep(start, null);
+  announce(`${JOURNEY_TYPES[type].title} journey started at ${nameOf(start)}.`);
+}
+
+function journeyStep(id, via) {
+  journey.stack.push({ id, via });
+  journey.forward = [];
+  focusOn(id);
+  renderJourney();
+}
+
+function journeyAdvance(hop) {
+  journeyStep(hop.id, { relation: hop.relation, kind: hop.kind, state: hop.state, evidence: hop.evidence });
+}
+
+function journeyBack() {
+  if (!journey || journey.stack.length <= 1) {
+    return;
+  }
+  journey.forward.push(journey.stack.pop());
+  const current = journey.stack[journey.stack.length - 1];
+  focusOn(current.id);
+  renderJourney();
+}
+
+function journeyForward() {
+  if (!journey || journey.forward.length === 0) {
+    return;
+  }
+  journey.stack.push(journey.forward.pop());
+  focusOn(journey.stack[journey.stack.length - 1].id);
+  renderJourney();
+}
+
+function journeyJumpTo(index) {
+  if (!journey) {
+    return;
+  }
+  while (journey.stack.length > index + 1) {
+    journey.forward.push(journey.stack.pop());
+  }
+  focusOn(journey.stack[journey.stack.length - 1].id);
+  renderJourney();
+}
+
+function endJourney() {
+  journey = null;
+  journeyHopButtons = [];
+  const panel = $("#journey");
+  if (panel) {
+    panel.hidden = true;
+  }
+  document.body.classList.remove("journey-on");
+  const guide = $("#guide");
+  if (guide) {
+    guide.setAttribute("aria-pressed", "false");
+  }
+  if (tree) {
+    renderContext();
+  }
+}
+
+function journeyPick(n) {
+  if (journey && journeyHopButtons[n]) {
+    journeyHopButtons[n].click();
+  }
+}
+
+function openGuide() {
+  if (!tree) {
+    return;
+  }
+  if (journey || !$("#journey").hidden) {
+    endJourney();
+    return;
+  }
+  if (entryPointIds().length > 0) {
+    startJourney("startup");
+  } else {
+    journeyChooser();
+  }
+}
+
+/* ---------- Journey rendering ---------- */
+
+function renderJourney() {
+  const panel = $("#journey");
+  if (!journey) {
+    endJourney();
+    return;
+  }
+  panel.hidden = false;
+  document.body.classList.add("journey-on");
+  const def = JOURNEY_TYPES[journey.type];
+  $("#journey-title").textContent = def.title;
+  $("#journey-lead").textContent = def.lead;
+
+  const trail = $("#journey-trail");
+  trail.replaceChildren();
+  journey.stack.forEach((step, index) => {
+    if (index > 0) {
+      const sep = document.createElement("i");
+      sep.className = "sep";
+      sep.textContent = "›";
+      trail.append(sep);
+    }
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = nameOf(step.id);
+    button.disabled = index === journey.stack.length - 1;
+    button.addEventListener("click", () => journeyJumpTo(index));
+    trail.append(button);
+  });
+
+  const current = journey.stack[journey.stack.length - 1];
+  renderJourneyHere(current);
+  renderJourneyNext(def.hops(current.id), def);
+
+  $("#journey-step").textContent = `Step ${journey.stack.length}`;
+  $("#journey-back").disabled = journey.stack.length <= 1;
+  $("#journey-forward").disabled = journey.forward.length === 0;
+}
+
+function renderJourneyHere(step) {
+  const box = $("#journey-here");
+  box.replaceChildren();
+  const item = tree.get(step.id);
+  const node = item.symbol;
+
+  const name = document.createElement("div");
+  name.className = "name";
+  const swatch = document.createElement("i");
+  swatch.className = "swatch";
+  swatch.style.background = COLOR[item.kind];
+  name.append(swatch, item.name);
+  if (node && node.is_entrypoint) {
+    name.append(entryBadge());
+  }
+  box.append(name);
+
+  const meta = document.createElement("p");
+  meta.className = "meta";
+  const kindLabel = item.kind === "package" ? "folder" : item.kind;
+  meta.textContent = node
+    ? `${kindLabel} · ${node.path}${lineSpan(node) ? `:${lineSpan(node)}` : ""}`
+    : `${kindLabel} · ${item.path || "repository root"}`;
+  box.append(meta);
+
+  if (step.via) {
+    const via = document.createElement("p");
+    via.className = "via";
+    const fact = step.via.state !== "candidate";
+    const where = step.via.evidence && step.via.evidence.path
+      ? ` at ${step.via.evidence.path}${step.via.evidence.line !== null && step.via.evidence.line !== undefined ? `:${step.via.evidence.line}` : ""}`
+      : "";
+    const certainty = step.via.state === "structure" ? "recorded structure" : fact ? "recorded edge" : "a guess, not verified";
+    via.innerHTML = "";
+    via.append("Reached by ");
+    const b = document.createElement("b");
+    b.textContent = step.via.relation;
+    via.append(b, ` — ${certainty}${where}.`);
+    box.append(via);
+  }
+}
+
+function renderJourneyNext(data, def) {
+  const box = $("#journey-next");
+  box.replaceChildren();
+  journeyHopButtons = [];
+  let shownHops = 0;
+
+  for (const group of data.groups) {
+    if (!group.hops || group.hops.length === 0) {
+      continue;
+    }
+    const heading = document.createElement("h4");
+    heading.append(group.label);
+    const count = document.createElement("small");
+    count.textContent = String(group.hops.length);
+    heading.append(count);
+    box.append(heading);
+
+    const list = document.createElement("div");
+    list.className = "hops";
+    for (const hop of group.hops.slice(0, HOP_LIMIT)) {
+      list.append(buildHopButton(hop, shownHops));
+      shownHops += 1;
+    }
+    if (group.hops.length > HOP_LIMIT) {
+      const more = document.createElement("p");
+      more.className = "meta";
+      more.style.cssText = "margin:0 0 10px;font-size:12px;color:var(--mist)";
+      more.textContent = `${group.hops.length - HOP_LIMIT} more not shown — open this node in the graph to see them all.`;
+      list.append(more);
+    }
+    box.append(list);
+  }
+
+  if (data.unresolved && data.unresolved.length > 0) {
+    const dead = document.createElement("div");
+    dead.className = "deadends";
+    const names = data.unresolved.slice(0, 12);
+    const lead = document.createElement("b");
+    lead.textContent = `${data.unresolved.length} name${data.unresolved.length === 1 ? "" : "s"} recorded but not matched to a definition: `;
+    dead.append(lead);
+    names.forEach((name, i) => {
+      if (i > 0) {
+        dead.append(", ");
+      }
+      const code = document.createElement("code");
+      code.textContent = name;
+      dead.append(code);
+    });
+    if (data.unresolved.length > names.length) {
+      dead.append(`, and ${data.unresolved.length - names.length} more`);
+    }
+    dead.append(". The walk cannot follow these.");
+    box.append(dead);
+  }
+
+  if (shownHops === 0) {
+    const dead = document.createElement("div");
+    dead.className = "deadends";
+    const lead = document.createElement("b");
+    lead.textContent = "This walk cannot continue. ";
+    dead.append(lead, def.empty);
+    const alts = journeyAlternatives(journey.stack[journey.stack.length - 1].id);
+    if (alts.length > 0) {
+      const wrap = document.createElement("div");
+      wrap.className = "alts";
+      for (const alt of alts) {
+        wrap.append(buildStartButton(alt.type, alt.startId, alt.hint));
+      }
+      dead.append(wrap);
+    }
+    box.append(dead);
+  }
+}
+
+function buildHopButton(hop, index) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = hop.state === "candidate" ? "hop guess" : "hop";
+  const wrap = document.createElement("span");
+  wrap.className = "hop-name";
+  if (index < 9) {
+    const kbd = document.createElement("kbd");
+    kbd.textContent = String(index + 1);
+    wrap.append(kbd);
+  }
+  wrap.append(nameOf(hop.id));
+  const rel = document.createElement("small");
+  rel.className = "hop-rel";
+  rel.textContent = hop.relation;
+  wrap.append(rel);
+  button.append(wrap, buildHopTag(hop.state));
+  button.title = symbols.get(hop.id)?.qualified_name || nameOf(hop.id);
+  button.addEventListener("click", () => journeyAdvance(hop));
+  journeyHopButtons.push(button);
+  return button;
+}
+
+function buildHopTag(state) {
+  const tag = document.createElement("span");
+  if (state === "candidate") {
+    tag.className = "tag guess";
+    tag.textContent = "guess";
+    tag.title = "One of several possible targets. Not verified.";
+  } else {
+    tag.className = "tag fact";
+    tag.textContent = state === "structure" ? "structure" : "recorded";
+    tag.title = state === "structure" ? "A containment fact from the graph." : "A resolved edge from the graph.";
+  }
+  return tag;
+}
+
+function entryBadge() {
+  const badge = document.createElement("span");
+  badge.className = "tag fact";
+  badge.style.cssText = "color:var(--method);border:1px solid rgba(243,199,107,0.45)";
+  badge.textContent = "entry point";
+  return badge;
+}
+
+// Journeys other than the current one that the data supports for `id`.
+function journeyAlternatives(id) {
+  const node = symbols.get(id);
+  const out = [];
+  if (journey.type !== "dependents") {
+    out.push({ type: "dependents", startId: id, hint: "code that calls or imports this" });
+  }
+  if (node && (node.kind === "function" || node.kind === "method") && journey.type !== "follow-calls") {
+    out.push({ type: "follow-calls", startId: id, hint: "what it calls" });
+  }
+  if (node && node.kind === "class" && journey.type !== "class") {
+    out.push({ type: "class", startId: id, hint: "bases, subclasses and methods" });
+  }
+  const moduleId = node ? (node.kind === "module" ? id : ancestorsOf(id).reverse().find((a) => tree.get(a)?.kind === "module")) : null;
+  if (moduleId && journey.type !== "module") {
+    out.push({ type: "module", startId: moduleId, hint: `tour ${nameOf(moduleId)}` });
+  }
+  return out;
+}
+
+function buildStartButton(type, startId, hint) {
+  const def = JOURNEY_TYPES[type];
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "journey-start";
+  const label = document.createElement("span");
+  const title = document.createElement("b");
+  title.textContent = def.title;
+  const sub = document.createElement("small");
+  sub.textContent = hint || def.lead;
+  label.append(title, sub);
+  const go = document.createElement("span");
+  go.textContent = "→";
+  go.style.color = "var(--mist)";
+  button.append(label, go);
+  const enabled = journeyStartNode(type, startId) !== null;
+  button.disabled = !enabled;
+  if (!enabled) {
+    sub.textContent = type === "startup" ? "no entry point recorded" : "select a matching symbol first";
+  }
+  button.addEventListener("click", () => startJourney(type, startId));
+  return button;
+}
+
+// Open the panel as a menu of journeys when there is no obvious one to start.
+function journeyChooser(reason) {
+  journey = null;
+  journeyHopButtons = [];
+  const panel = $("#journey");
+  panel.hidden = false;
+  document.body.classList.add("journey-on");
+  $("#guide").setAttribute("aria-pressed", "true");
+  $("#journey-title").textContent = "Guided journeys";
+  $("#journey-lead").textContent = reason || "Pick a way to walk the recorded relationships, one step at a time.";
+  $("#journey-trail").replaceChildren();
+  $("#journey-here").replaceChildren();
+  const box = $("#journey-next");
+  box.replaceChildren();
+  const sel = selected && tree.has(selected) ? selected : "";
+  const node = sel ? symbols.get(sel) : null;
+  const options = [
+    { type: "startup", startId: null, hint: "where the program runs" },
+    { type: "follow-calls", startId: node && (node.kind === "function" || node.kind === "method") ? sel : null, hint: node ? `what ${node.name} calls` : "pick a function first" },
+    { type: "dependents", startId: sel || null, hint: sel ? `what depends on ${nameOf(sel)}` : "pick a symbol first" },
+    { type: "module", startId: node && node.kind === "module" ? sel : null, hint: node && node.kind === "module" ? `tour ${node.name}` : "pick a file first" },
+    { type: "class", startId: node && node.kind === "class" ? sel : null, hint: node && node.kind === "class" ? `explore ${node.name}` : "pick a class first" },
+  ];
+  const wrap = document.createElement("div");
+  wrap.className = "alts";
+  for (const option of options) {
+    wrap.append(buildStartButton(option.type, option.startId, option.hint));
+  }
+  box.append(wrap);
+  $("#journey-step").textContent = "";
+  $("#journey-back").disabled = true;
+  $("#journey-forward").disabled = true;
+  renderContext();
+}
+
+/* ---------- Context bar ---------- */
+
+/* The always-visible "where am I?" strip. It states the level
+   (repository, module, symbol or relationship), the path to the current
+   place, any active journey, and the relationship filters in force, so a
+   reader — or an agent — can always tell where they are and what they see. */
+
+function renderContext() {
+  const bar = $("#where");
+  if (!tree) {
+    bar.hidden = true;
+    document.body.classList.remove("has-context");
+    return;
+  }
+  bar.hidden = false;
+  document.body.classList.add("has-context");
+
+  const levelEl = $("#where-level");
+  const path = $("#where-path");
+  path.replaceChildren();
+
+  const selId = selected && tree.has(selected) ? selected : "";
+  let level = "repository";
+  let moduleId = null;
+  if (pickedEdge) {
+    level = "relationship";
+  } else if (selId) {
+    const item = tree.get(selId);
+    if (item.kind === "module") {
+      level = "module";
+      moduleId = selId;
+    } else if (item.kind === "package" || item.kind === "root") {
+      level = "repository";
+    } else {
+      level = "symbol";
+      moduleId = [selId, ...ancestorsOf(selId).reverse()].find((id) => tree.get(id)?.kind === "module") ?? null;
+    }
+  }
+  levelEl.className = level;
+  levelEl.textContent = { repository: "Repository", module: "Module", symbol: "Symbol", relationship: "Relationship" }[level];
+
+  const sep = () => {
+    const s = document.createElement("span");
+    s.className = "sep";
+    s.textContent = "›";
+    return s;
+  };
+  const seg = (text, onClick, current) => {
+    const el = document.createElement(onClick ? "button" : "span");
+    el.className = current ? "seg current" : "seg";
+    el.textContent = text;
+    el.title = text;
+    if (onClick) {
+      el.type = "button";
+      el.addEventListener("click", onClick);
+    }
+    return el;
+  };
+
+  const repoLabel = repoName || fileLabel || "Repository";
+  path.append(seg(repoLabel, () => { clearSelection(); collapseAll(); }, level === "repository" && !selId));
+
+  if (pickedEdge) {
+    path.append(sep());
+    const a = nameOf(bodies.get(pickedEdge.a).treeId);
+    const b = nameOf(bodies.get(pickedEdge.b).treeId);
+    path.append(seg(`${a} ${VERB[pickedEdge.kind]} ${b}`, null, true));
+  } else {
+    if (moduleId) {
+      path.append(sep());
+      const here = moduleId === selId;
+      path.append(seg(nameOf(moduleId), here ? null : () => focusOn(moduleId), here));
+    }
+    if (selId && selId !== moduleId && tree.get(selId).kind !== "root") {
+      path.append(sep());
+      path.append(seg(nameOf(selId), null, true));
+    }
+  }
+
+  const journeyEl = $("#where-journey");
+  if (journey) {
+    journeyEl.hidden = false;
+    journeyEl.textContent = `· ${JOURNEY_TYPES[journey.type].title}, step ${journey.stack.length}`;
+  } else {
+    journeyEl.hidden = true;
+  }
+
+  renderContextFilters();
+}
+
+function renderContextFilters() {
+  const el = $("#where-filters");
+  el.replaceChildren();
+  const kindLabel = { CALLS: "Calls", IMPORTS: "Imports", INHERITS: "Inherits" };
+  const kinds = LINK_KINDS.filter((k) => filters.kinds.has(k)).map((k) => kindLabel[k]);
+  const states = ["resolved", "candidate", "unresolved"].filter((s) => filters.states.has(s));
+  const dir = { both: "both ways", out: "dependencies", in: "dependents" }[direction];
+  const parts = [
+    kinds.length === 3 ? "all relationships" : kinds.length ? kinds.join(" · ") : "no relationships",
+    states.length === 3 ? "all certainty" : states.length ? states.join(" · ") : "none shown",
+    `${dir} · ${depth} step${depth === 1 ? "" : "s"}`,
+  ];
+  parts.forEach((text, index) => {
+    if (index > 0) {
+      const pipe = document.createElement("span");
+      pipe.className = "pipe";
+      pipe.textContent = "|";
+      el.append(pipe);
+    }
+    el.append(text);
+  });
+}
+
 /* ---------- Controls ---------- */
 
 $("#filters").addEventListener("change", applyFilters);
@@ -3044,10 +3729,12 @@ $("#states").addEventListener("change", applyFilters);
 $("#direction").addEventListener("change", (event) => {
   direction = event.target.value;
   refreshFocus();
+  renderContext();
 });
 $("#depth").addEventListener("change", (event) => {
   depth = Number(event.target.value);
   refreshFocus();
+  renderContext();
 });
 $("#toggle-lens").addEventListener("click", () => {
   const phone = window.matchMedia("(max-width: 900px)").matches;
@@ -3055,10 +3742,7 @@ $("#toggle-lens").addEventListener("click", () => {
   $("#toggle-lens").setAttribute("aria-pressed", String(open));
 });
 $("#close-inspector").addEventListener("click", () => {
-  selected = "";
-  pickedEdge = null;
-  refreshFocus();
-  hideInspector();
+  clearSelection();
 });
 $("#zoom-in").addEventListener("click", () => zoomBy(1.3));
 $("#zoom-out").addEventListener("click", () => zoomBy(1 / 1.3));
@@ -3067,6 +3751,11 @@ $("#entry").addEventListener("click", goToEntryPoints);
 $("#expand-all").addEventListener("click", expandLevel);
 $("#collapse-all").addEventListener("click", collapseAll);
 $("#motion").addEventListener("click", toggleMotion);
+$("#guide").addEventListener("click", openGuide);
+$("#journey-close").addEventListener("click", endJourney);
+$("#journey-back").addEventListener("click", journeyBack);
+$("#journey-forward").addEventListener("click", journeyForward);
+$("#journey-switch").addEventListener("click", () => journeyChooser());
 $("#wave-replay").addEventListener("click", () => {
   if (impact) {
     startImpact({ origin: impact.origin, changed: impact.changed, hits: impact.hits, recorded: impact.recorded });
@@ -3099,7 +3788,9 @@ document.addEventListener("keydown", (event) => {
     if (typing) {
       return;
     }
-    if (selected || pickedEdge) {
+    if (journey || !$("#journey").hidden) {
+      endJourney();
+    } else if (selected || pickedEdge) {
       clearSelection();
     } else if (impact) {
       clearImpact();
@@ -3110,6 +3801,23 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   const key = event.key;
+  if (journey) {
+    if (key === "[") {
+      event.preventDefault();
+      journeyBack();
+      return;
+    }
+    if (key === "]") {
+      event.preventDefault();
+      journeyForward();
+      return;
+    }
+    if (key >= "1" && key <= "9") {
+      event.preventDefault();
+      journeyPick(Number(key) - 1);
+      return;
+    }
+  }
   if (key === "/") {
     event.preventDefault();
     search.focus();
@@ -3117,6 +3825,8 @@ document.addEventListener("keydown", (event) => {
     fitAll();
   } else if (key === "s" || key === "S") {
     goToEntryPoints();
+  } else if (key === "g" || key === "G") {
+    openGuide();
   } else if (key === "+" || key === "=") {
     zoomBy(1.3);
   } else if (key === "-" || key === "_") {
@@ -3191,6 +3901,7 @@ function applyFilters() {
   } else if (pickedEdge) {
     showEdge(pickedEdge);
   }
+  renderContext();
 }
 
 reduceMotion.addEventListener("change", () => {
