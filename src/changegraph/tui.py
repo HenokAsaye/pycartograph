@@ -631,6 +631,7 @@ class CodeGraphApp(App[None]):
 
         path = Path("graph.json")
         project = self.project
+        root = project.root if project is not None else Path.cwd()
         if project is not None:
             try:
                 path = write_output(path, project.graph_json())
@@ -642,18 +643,21 @@ class CodeGraphApp(App[None]):
             return
         else:
             path = path.resolve()
-        self._show_viewer(path)
+        self._show_viewer(path, root)
 
-    def _show_viewer(self, path: Path) -> None:
+    def _show_viewer(self, path: Path, root: Path | None) -> None:
+        path = path.resolve()
+        root = root.resolve() if root is not None else None
         viewer = self._viewer
-        if viewer is None or viewer.graph != path:
+        if viewer is None or viewer.graph != path or viewer.root != root:
             if viewer is not None:
                 viewer.close()
-            viewer = Viewer(path)
+            viewer = Viewer(path, root=root)
             viewer.start()
             self._viewer = viewer
         webbrowser.open(viewer.url)
-        self._status(f"Drawing {path.name} at {viewer.url}")
+        where = f" with source from {root}" if root is not None else ""
+        self._status(f"Drawing {path.name} at {viewer.url}{where}")
 
     def on_unmount(self) -> None:
         viewer = self._viewer
