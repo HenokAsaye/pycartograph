@@ -60,6 +60,8 @@ def _build_graph_native(
             definition.parent or "",
             definition.is_async,
             definition.is_entrypoint,
+            definition.signature,
+            definition.doc,
         )
         for extract in extracts
         for definition in extract.definitions
@@ -91,6 +93,8 @@ def _build_graph_native(
             end_col=row[8],
             is_async=row[9],
             is_entrypoint=row[10],
+            signature=row[11],
+            doc=row[12],
         )
         for row in node_rows
     )
@@ -195,6 +199,8 @@ def _make_node(module_name: str, definition: Definition, used: set[str]) -> Node
         end_col=span.end_col,
         is_async=definition.is_async,
         is_entrypoint=definition.is_entrypoint,
+        signature=definition.signature,
+        doc=definition.doc,
     )
 
 

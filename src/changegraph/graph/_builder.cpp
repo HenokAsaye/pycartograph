@@ -38,6 +38,8 @@ struct Def {
     std::string parent;
     bool is_async;
     bool is_entrypoint;
+    std::string signature;
+    std::string doc;
 };
 
 struct Node {
@@ -52,6 +54,8 @@ struct Node {
     long end_col;
     bool is_async;
     bool is_entrypoint;
+    std::string signature;
+    std::string doc;
 };
 
 struct Ref {
@@ -96,6 +100,8 @@ Def read_def(const py::handle& row) {
     d.parent = t[10].cast<std::string>();
     d.is_async = t[11].cast<bool>();
     d.is_entrypoint = t[12].cast<bool>();
+    d.signature = t[13].cast<std::string>();
+    d.doc = t[14].cast<std::string>();
     return d;
 }
 
@@ -129,7 +135,8 @@ bool tighter(const Node& a, const Node& b) {
 
 py::tuple node_tuple(const Node& n) {
     return py::make_tuple(n.id, n.kind, n.name, n.qualified_name, n.path, n.start_line,
-                          n.start_col, n.end_line, n.end_col, n.is_async, n.is_entrypoint);
+                          n.start_col, n.end_line, n.end_col, n.is_async, n.is_entrypoint,
+                          n.signature, n.doc);
 }
 
 py::object build(const py::list& def_rows, const py::list& resolution_rows) {
@@ -175,7 +182,9 @@ py::object build(const py::list& def_rows, const py::list& resolution_rows) {
                   def.end_line,
                   def.end_col,
                   def.is_async,
-                  def.is_entrypoint};
+                  def.is_entrypoint,
+                  def.signature,
+                  def.doc};
         index.emplace(IndexKey(def.path, def.qualified_name, def.start_line, def.start_col),
                       nodes.size());
         nodes.push_back(std::move(node));

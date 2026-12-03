@@ -2381,6 +2381,7 @@ function showDetail(id) {
     rows.push(["Inside", `${item.size - (node ? 1 : 0)} symbols`]);
   }
   fillFields(rows);
+  showRecorded(node);
 
   const actions = $("#actions");
   actions.replaceChildren();
@@ -2685,6 +2686,24 @@ function goToName(name, fromNode) {
   }
 }
 
+// Signature and docstring are recorded verbatim from the AST; show each row
+// only when the node actually carries that text, and never invent either.
+function showRecorded(node) {
+  const signature = node && typeof node.signature === "string" ? node.signature : "";
+  const doc = node && typeof node.doc === "string" ? node.doc : "";
+  const sigWrap = $("#recorded-signature");
+  const docWrap = $("#recorded-doc");
+  if (signature) {
+    $("#recorded-signature-text").textContent = signature;
+  }
+  sigWrap.hidden = !signature;
+  if (doc) {
+    $("#recorded-doc-text").textContent = doc;
+  }
+  docWrap.hidden = !doc;
+  $("#recorded").hidden = !signature && !doc;
+}
+
 function fillFields(rows) {
   const fields = $("#detail-fields");
   fields.replaceChildren();
@@ -2895,6 +2914,7 @@ function showImpactOnly() {
   $("#detail-title").textContent = impact.recorded ? "Recorded impact" : `Impact of ${nameOf(impact.origin)}`;
   $("#detail-kind").replaceChildren();
   fillFields([]);
+  showRecorded(null);
   $("#actions").replaceChildren();
   $("#source-note").hidden = true;
   $("#neighborhood").hidden = true;
@@ -4224,6 +4244,8 @@ function readGraph(payload) {
       path: typeof item.path === "string" ? item.path : "",
       start_line: Number.isInteger(item.start_line) ? item.start_line : null,
       end_line: Number.isInteger(item.end_line) ? item.end_line : null,
+      signature: typeof item.signature === "string" ? item.signature : "",
+      doc: typeof item.doc === "string" ? item.doc : "",
       mark: readMark(item.mark),
     });
   }

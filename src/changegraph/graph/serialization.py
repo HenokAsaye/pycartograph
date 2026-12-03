@@ -53,10 +53,14 @@ def _node_payload(node: Node) -> dict[str, object]:
         "end_col": node.end_col,
         "is_async": node.is_async,
     }
-    # An optional flag, written only when set so version-1 files without it
-    # still load (older nodes default to not being an entry point).
+    # Optional fields, written only when present so version-1 files without
+    # them still load. is_entrypoint defaults to False; signature and doc to "".
     if node.is_entrypoint:
         payload["is_entrypoint"] = True
+    if node.signature:
+        payload["signature"] = node.signature
+    if node.doc:
+        payload["doc"] = node.doc
     return payload
 
 
@@ -93,6 +97,8 @@ def _node_from(item: object) -> Node:
         end_col=_integer(data, "end_col"),
         is_async=_flag(data, "is_async"),
         is_entrypoint=_optional_flag(data, "is_entrypoint"),
+        signature=_recorded_text(data, "signature"),
+        doc=_recorded_text(data, "doc"),
     )
 
 
@@ -135,6 +141,15 @@ def _object(value: object, label: str) -> dict[str, Any]:
 
 def _text(data: dict[str, Any], label: str) -> str:
     value = data.get(label)
+    if not isinstance(value, str):
+        raise GraphError(f"graph json {label} must be a string")
+    return value
+
+
+def _recorded_text(data: dict[str, Any], label: str) -> str:
+    value = data.get(label)
+    if value is None:
+        return ""
     if not isinstance(value, str):
         raise GraphError(f"graph json {label} must be a string")
     return value
