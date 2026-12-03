@@ -137,8 +137,8 @@ def test_capabilities_reports_whether_source_is_served(tmp_path: Path) -> None:
     finally:
         without_root.close()
 
-    assert enabled == {"source": True}
-    assert disabled == {"source": False}
+    assert enabled == {"source": True, "repository": tmp_path.name}
+    assert disabled == {"source": False, "repository": ""}
 
 
 def test_source_serves_a_file_under_the_root(tmp_path: Path) -> None:
