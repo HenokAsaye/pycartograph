@@ -49,6 +49,9 @@ class Node:
     end_col: int
     is_async: bool = False
     is_entrypoint: bool = False
+    # Recorded verbatim from the AST / docstring; empty when not present.
+    signature: str = ""
+    doc: str = ""
 
 
 @dataclass(frozen=True, slots=True)
