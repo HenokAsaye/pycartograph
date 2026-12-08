@@ -695,6 +695,10 @@
       <p class="key"><i class="swatch" style="background: var(--direct)"></i> Direct <small>one step</small></p>
       <p class="key"><i class="swatch" style="background: var(--transitive)"></i> Transitive <small>further</small></p>
       <p class="key"><i class="swatch" style="background: var(--uncertain)"></i> Uncertain <small>via a guess</small></p>
+      <fieldset id="mark-filter" hidden>
+        <legend>Overview</legend>
+        <label><input type="checkbox" id="marks-only" /> Only symbols with a recorded mark</label>
+      </fieldset>
       <p class="hint">Click the arrow on a node, or double-click the node, to open or close it. Arrow keys move through the tree. Colored lines are calls, imports and inheritance between the nodes on screen. Select a node to light up its own.</p>
     </aside>
 
@@ -721,6 +725,7 @@
       <span id="wave-text"></span>
       <button type="button" id="wave-replay">Replay</button>
       <button type="button" id="wave-open">Open affected</button>
+      <button type="button" id="wave-walk">Walk through it</button>
       <button type="button" id="wave-clear" aria-label="Clear impact">Clear</button>
     </section>
 
