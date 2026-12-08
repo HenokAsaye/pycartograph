@@ -657,7 +657,16 @@ class CodeGraphApp(App[None]):
             self._viewer = viewer
         webbrowser.open(viewer.url)
         where = f" with source from {root}" if root is not None else ""
-        self._status(f"Drawing {path.name} at {viewer.url}{where}")
+        self._status(f"Drawing {path.name} at {viewer.url}{where}.{self._viewer_hint()}")
+
+    def _viewer_hint(self) -> str:
+        """A short note, shown after Visualize, on how to start reading the map."""
+
+        hint = " The overview starts at modules"
+        project = self.project
+        if project is not None and any(node.is_entrypoint for node in project.graph().nodes):
+            hint += "; press S for the startup journey"
+        return hint + "."
 
     def on_unmount(self) -> None:
         viewer = self._viewer
