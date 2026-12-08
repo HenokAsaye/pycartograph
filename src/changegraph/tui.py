@@ -23,6 +23,7 @@ from textual.widgets import (
     Tree,
 )
 
+from changegraph import history
 from changegraph.project import (
     Project,
     ProjectAuthError,
@@ -529,6 +530,11 @@ class CodeGraphApp(App[None]):
                                     yield Button("Mine", id="list-mine")
                                     yield Button("This repository", id="list-repository")
                             yield Static(id="impact-note")
+                        with TabPane("Recent", id="recent"):
+                            yield Label("", id="recent-note")
+                            yield DataTable(
+                                id="recent-table", cursor_type="row", zebra_stripes=True
+                            )
                     yield RichLog(id="log", highlight=False, markup=False, wrap=True, max_lines=400)
                     yield Label("", id="status")
                 with Vertical(id="results"):
@@ -549,6 +555,7 @@ class CodeGraphApp(App[None]):
         self.query_one("#log").border_title = "Activity"
         self.query_one("#results").border_title = "Results"
         self._set_table(("Item", "Count"), [])
+        self._populate_recent()
         self._status(self._who())
         self._choose_impact("")
         self.set_interval(0.1, self._spin)
@@ -588,6 +595,9 @@ class CodeGraphApp(App[None]):
             self.action_run()
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        if event.data_table.id == "recent-table":
+            self._open_recent(str(event.row_key.value))
+            return
         url = self._pull_urls.get(str(event.row_key.value))
         if not url:
             return
@@ -703,6 +713,7 @@ class CodeGraphApp(App[None]):
         if not self._end(ticket):
             return
         self._show_whole_graph(project)
+        self._populate_recent()
         detail = wordmark_text()
         detail.append(f"\n{nodes} symbols, {edges} edges\n{path}")
         self.query_one("#editor", Static).update(detail)
@@ -1082,7 +1093,51 @@ class CodeGraphApp(App[None]):
     def _write_graph(self, project: Project) -> tuple[int, int, Path]:
         graph = project.graph()
         path = write_output(Path("graph.json"), project.graph_json())
+        history.record(project.root, path, len(graph.nodes), len(graph.edges))
         return len(graph.nodes), len(graph.edges), path
+
+    def _populate_recent(self) -> None:
+        """Fill the Recent tab from the saved scan history."""
+
+        table = self.query_one("#recent-table", DataTable)
+        table.clear(columns=True)
+        table.add_column("Name")
+        table.add_column("Scanned")
+        table.add_column("Symbols")
+        table.add_column("Status")
+        entries = history.load()
+        note = self.query_one("#recent-note", Label)
+        if not entries:
+            note.update("No repositories scanned yet. Open one, then Graph it to remember it here.")
+            return
+        note.update("Pick a repository to draw its saved graph. Graph a repository to add it.")
+        for entry in entries:
+            if not entry.graph.is_file():
+                status = "graph file missing"
+            elif history.is_stale(entry):
+                status = "may be outdated"
+            else:
+                status = "fresh"
+            table.add_row(
+                entry.name,
+                entry.scanned_at[:10],
+                str(entry.node_count),
+                status,
+                key=str(entry.root),
+            )
+
+    def _open_recent(self, root_key: str) -> None:
+        entry = next((item for item in history.load() if str(item.root) == root_key), None)
+        if entry is None:
+            self._status("That repository is no longer in the history.")
+            return
+        if not entry.graph.is_file():
+            self._status(
+                f"The saved graph for {entry.name} is gone. Open it and press Graph to rebuild it."
+            )
+            return
+        root = entry.root if entry.root.is_dir() else None
+        self._show_viewer(entry.graph, root)
 
     def _set_table(self, columns: tuple[str, ...], rows: list[tuple[object, ...]]) -> None:
         self._pull_urls = {}
