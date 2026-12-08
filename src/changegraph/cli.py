@@ -217,9 +217,24 @@ def view(
         bool,
         typer.Option("--no-source", help="Do not serve any source text, only the graph."),
     ] = False,
+    last: Annotated[
+        bool,
+        typer.Option("--last", help="Open the most recently scanned repository graph."),
+    ] = False,
 ) -> None:
     """Open the local page that draws a version 1 graph JSON file."""
 
+    if last:
+        from changegraph import history
+
+        entry = history.most_recent()
+        if entry is None:
+            _fail("No scan history yet. Run codegraph graph in a repository first.")
+        if not entry.graph.is_file():
+            _fail(f"The saved graph for {entry.name} is gone: {entry.graph}. Re-scan it.")
+        graph = entry.graph
+        if not no_source and root is None and entry.root.is_dir():
+            root = entry.root
     if graph is not None and not graph.is_file():
         _fail(f"No graph file at {graph}.")
     if no_source:
@@ -236,6 +251,37 @@ def view(
         viewer.serve()
     except KeyboardInterrupt:
         console.print("\nBye.")
+
+
+@app.command("history")
+def history_list() -> None:
+    """List the repositories this machine has scanned before."""
+
+    from changegraph import history
+
+    entries = history.load()
+    if not entries:
+        console.print(
+            "No scan history yet. Run [bold]codegraph graph[/bold] in a repository, "
+            "then reopen it later with [bold]codegraph view --last[/bold]."
+        )
+        return
+    table = Table(show_header=True, header_style="bold cyan")
+    table.add_column("#", justify="right")
+    table.add_column("Name")
+    table.add_column("Scanned")
+    table.add_column("Symbols", justify="right")
+    table.add_column("Status")
+    for number, entry in enumerate(entries, start=1):
+        if not entry.graph.is_file():
+            status = "[red]graph file missing[/red]"
+        elif history.is_stale(entry):
+            status = "[yellow]may be outdated[/yellow]"
+        else:
+            status = "[green]fresh[/green]"
+        table.add_row(str(number), entry.name, entry.scanned_at[:10], str(entry.node_count), status)
+    console.print(table)
+    console.print("[dim]Reopen the most recent with codegraph view --last.[/dim]")
 
 
 @app.command("impact")
@@ -328,6 +374,10 @@ def _write_whole_graph(output: Path, root: Path | None, *, url: str | None) -> N
         )
     )
     console.print(f"Saved to {saved}")
+    if url is None:
+        from changegraph import history
+
+        history.record(project.root, saved, nodes, edges)
 
 
 def _run_impact(
