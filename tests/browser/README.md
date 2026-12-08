@@ -115,3 +115,31 @@ colour alone. On CodeGraph's own graph it verifies:
 
 Requirements and overrides are the same as the other checks. Defaults here are
 `VIEW_PORT=8781`, `CDP_PORT=9337`, so it can run alongside the walkthrough.
+
+## Understand this change: impact marks and journey (issue #40)
+
+```
+node tests/browser/check_impact_journey.mjs
+```
+
+Builds a real impact graph by comparing two commits of this repository (so
+every mark class — changed, direct, transitive, uncertain — is backed by an
+actual recorded edge, not a fixture), then verifies:
+
+- loading an impact graph highlights changed symbols without drawing every
+  symbol at once, and the recorded wave auto-plays from the marks;
+- the wave panel's "Walk through it" button starts the **Understand this
+  change** journey at a changed (hop 0) symbol;
+- walking forward follows the same hit map that paints the wave (`impact.hits`)
+  outward through direct, transitive and uncertain reach, and every hop's
+  certainty tag matches its mark class — an uncertain hop is shown as a guess,
+  never dressed up as resolved;
+- inspector copy for a marked symbol states the mark comes from comparing two
+  revisions and is not a runtime guarantee;
+- the overview's "Only symbols with a recorded mark" filter — reusing the
+  search/matches list — shows only marked symbols, each with its mark badge,
+  and closes again once unchecked with no query typed;
+- no console errors occur.
+
+Requirements and overrides are the same as the other checks. Defaults here are
+`VIEW_PORT=8782`, `CDP_PORT=9338`.
