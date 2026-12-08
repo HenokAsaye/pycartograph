@@ -214,3 +214,46 @@ def test_visualize_passes_the_project_root_to_the_viewer(tmp_path: Path, monkeyp
             assert "startup journey" in status
 
     asyncio.run(run())
+
+
+def test_the_recent_tab_lists_history_and_opens_a_saved_graph(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+
+    from changegraph import history
+
+    repo = tmp_path / "saved-repo"
+    repo.mkdir()
+    graph = repo / "graph.json"
+    graph.write_text(json.dumps({"version": 1, "nodes": [], "edges": []}), encoding="utf-8")
+    history.record(repo, graph, node_count=3, edge_count=1)
+
+    opened: list[str] = []
+    monkeypatch.setattr("changegraph.tui.webbrowser.open", lambda url: opened.append(url) or True)
+
+    async def run() -> None:
+        app = CodeGraphApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.press("enter")
+            await pilot.pause()
+
+            table = pilot.app.query_one("#recent-table", DataTable)
+            assert table.row_count == 1
+            cells = [str(cell) for cell in table.get_row_at(0)]
+            assert "saved-repo" in cells
+            assert "fresh" in cells
+
+            # Selecting the row opens the viewer on the recorded graph, with the
+            # recorded repository root passed through for source routes.
+            pilot.app._open_recent(str(repo.resolve()))
+            await pilot.pause()
+            assert opened
+            capabilities = json.loads(
+                urllib.request.urlopen(opened[-1] + "capabilities.json").read()
+            )
+            assert capabilities["source"] is True
+            assert capabilities["repository"] == repo.name
+
+    asyncio.run(run())
