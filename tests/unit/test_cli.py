@@ -245,3 +245,55 @@ def test_graph_command_writes_the_repository_json(tmp_path: Path) -> None:
     names = {node["id"] for node in payload["nodes"]}
     assert "src.auth::function::validate_token" in names
     assert "src.api::function::handle_request" in names
+
+
+def test_graph_command_records_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    repo = _repository(tmp_path)
+    output = tmp_path / "graph.json"
+
+    result = runner.invoke(app, ["graph", "--root", str(repo), "--output", str(output)])
+    assert result.exit_code == 0, result.stdout + result.stderr
+
+    from changegraph import history
+
+    saved = history.load()
+    assert len(saved) == 1
+    assert saved[0].root == repo.resolve()
+    assert saved[0].graph == output.resolve()
+
+
+def test_history_command_lists_saved_repositories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    from changegraph import history
+
+    repo = tmp_path / "myrepo"
+    repo.mkdir()
+    graph = tmp_path / "graph.json"
+    graph.write_text("{}", encoding="utf-8")
+    history.record(repo, graph, node_count=5, edge_count=2)
+
+    result = runner.invoke(app, ["history"])
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert "myrepo" in result.stdout
+
+
+def test_history_command_is_friendly_when_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+
+    result = runner.invoke(app, ["history"])
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert "No scan history" in result.stdout
+
+
+def test_view_last_without_history_fails_clearly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+
+    result = runner.invoke(app, ["view", "--last"])
+    assert result.exit_code == 1
