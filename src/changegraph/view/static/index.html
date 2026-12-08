@@ -259,6 +259,17 @@
       .swatch { flex: none; width: 10px; height: 10px; border-radius: 50%; }
       .stroke { flex: none; width: 22px; height: 0; border-top: 2px solid; }
       #lens p.hint { margin: 10px 0 0; color: var(--mist); font-size: 12px; }
+      #presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
+      #presets .preset {
+        min-height: 30px;
+        padding: 3px 12px;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        background: transparent;
+        font-size: 12.5px;
+      }
+      #presets .preset:hover { background: var(--raised); }
+      #presets .preset[aria-pressed="true"] { background: var(--ink); color: var(--sheet); border-color: transparent; font-weight: 600; }
 
       /* Inspector */
       #inspector {
@@ -298,6 +309,8 @@
       #detail-fields { display: grid; grid-template-columns: 6.5rem 1fr; gap: 4px 10px; margin: 0 0 12px; font-size: 13px; }
       #detail-fields dt { color: var(--mist); }
       #detail-fields dd { margin: 0; overflow-wrap: anywhere; }
+      #edge-say { margin: 0 0 12px; padding: 9px 11px; border-radius: 10px; background: rgba(8, 14, 26, 0.5); font-size: 13px; line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
+      #edge-say[hidden] { display: none; }
       #recorded { margin: 0 0 12px; display: grid; gap: 8px; }
       .recorded-label { margin: 0 0 3px; font-size: 11px; letter-spacing: 0.02em; color: var(--mist); }
       #recorded-signature-text { margin: 0; padding: 7px 9px; border-radius: 7px; background: rgba(255, 255, 255, 0.04); font: 12px/1.5 ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
@@ -654,6 +667,11 @@
         <label><input type="checkbox" name="state" value="candidate" checked /><i class="stroke" style="border-color: var(--ink); border-top-style: dashed"></i> Candidate</label>
         <label><input type="checkbox" name="state" value="unresolved" checked /><i class="stroke" style="border-color: var(--mist); border-top-style: dotted"></i> Unresolved</label>
       </fieldset>
+      <div id="presets" role="group" aria-label="Quick presets">
+        <button type="button" class="preset" data-preset="calls" aria-pressed="false">Calls only</button>
+        <button type="button" class="preset" data-preset="imports" aria-pressed="false">Imports only</button>
+        <button type="button" class="preset" data-preset="resolved" aria-pressed="false">Resolved only</button>
+      </div>
       <h2>Symbols</h2>
       <p class="key"><i class="swatch" style="background: var(--package)"></i> Package <small>folder</small></p>
       <p class="key"><i class="swatch" style="background: var(--module)"></i> Module <small>file</small></p>
@@ -699,6 +717,7 @@
       <nav id="crumbs" aria-label="Location"></nav>
       <h2 id="detail-title"></h2>
       <p id="detail-kind"></p>
+      <p id="edge-say" hidden></p>
       <dl id="detail-fields"></dl>
       <section id="recorded" hidden>
         <div id="recorded-signature" hidden>
