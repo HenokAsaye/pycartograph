@@ -67,3 +67,26 @@ It opens the tree until relationship edges form, then verifies:
 - the **Calls only** quick preset narrows the filters to `CALLS`, is shown as
   pressed, names itself in the context bar, and clears when clicked again;
 - no console errors occur.
+
+## Newcomer walkthrough (issue #36)
+
+```
+node tests/browser/check_newcomer_walkthrough.mjs
+```
+
+The release gate for the "Repository learning platform" milestone. It walks the
+nine steps of [docs/newcomer_walkthrough.md](../../docs/newcomer_walkthrough.md),
+in order, on CodeGraph's own graph, failing with the specific step name if any
+link breaks:
+
+- the overview shows modules, not every symbol;
+- the startup journey begins at a recorded entry point and follows at least one
+  resolved call hop backed by evidence;
+- opening the `builder` module reveals its internal symbols;
+- searching `build_graph` selects it and lands on its neighborhood;
+- inspecting a CALLS edge gives a factual explanation with a `path:line`;
+- the source pane opens at the symbol's recorded span;
+- returning to the overview restores the module-scale map;
+- Back inside a journey restores the prior selection;
+- a non-version-1 or structurally broken graph is refused with a plain message
+  instead of crashing, and no console errors occur.
