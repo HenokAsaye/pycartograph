@@ -275,7 +275,7 @@ function load(payload, fileName, ticket) {
   $("#dock").hidden = false;
   search.disabled = false;
   search.value = "";
-  matches.hidden = true;
+  closeMatches();
   showRequest(graph.request);
   hideInspector();
   wave.hidden = true;
@@ -392,7 +392,7 @@ function showMessage(text, failed) {
   $("#sheet-hint").hidden = failed;
   $("#dock").hidden = true;
   search.disabled = true;
-  matches.hidden = true;
+  closeMatches();
   hideInspector();
   wave.hidden = true;
   showRequest(null);
@@ -1982,7 +1982,7 @@ canvas.addEventListener("pointerdown", (event) => {
   canvas.setPointerCapture(event.pointerId);
   pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
   menu.hidden = true;
-  matches.hidden = true;
+  closeMatches();
   if (pointers.size === 2) {
     const [a, b] = [...pointers.values()];
     pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), k: cam.k };
@@ -2361,6 +2361,7 @@ function showDetail(id) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = tree.get(ancestor).name;
+    button.setAttribute("aria-label", `Go to ${tree.get(ancestor).name}`);
     button.addEventListener("click", () => focusOn(ancestor));
     if (crumbs.childElementCount > 0) {
       crumbs.append("/");
@@ -2373,6 +2374,7 @@ function showDetail(id) {
   kind.replaceChildren();
   const swatch = document.createElement("i");
   swatch.className = "swatch";
+  swatch.setAttribute("aria-hidden", "true");
   swatch.style.background = COLOR[item.kind];
   kind.append(swatch, item.kind === "package" ? "package folder" : item.kind);
   const node = item.symbol;
@@ -2912,9 +2914,9 @@ function contributingEdges(edge) {
     const li = document.createElement("li");
     const button = document.createElement("button");
     button.type = "button";
-    button.style.cssText = "all:unset;cursor:pointer;display:block";
     button.textContent = `${qualifiedOf(link.source)} ${VERB[link.kind]} ${qualifiedOf(link.target)}${link.state === "candidate" ? " (candidate)" : ""}`;
     button.title = "Go to the source symbol";
+    button.setAttribute("aria-label", `Go to ${qualifiedOf(link.source)}`);
     button.addEventListener("click", () => focusOn(link.source));
     const where = document.createElement("span");
     const loc = edgeLocation(link.evidence);
@@ -2947,11 +2949,15 @@ function showEdge(edge) {
   kind.replaceChildren();
   const stroke = document.createElement("i");
   stroke.className = "stroke";
+  stroke.setAttribute("aria-hidden", "true");
   stroke.style.borderColor = COLOR[edge.kind];
   if (edge.resolved === 0) {
     stroke.style.borderTopStyle = "dashed";
   }
-  kind.append(stroke, rollup ? `${edge.kind} · summarises ${edge.count} edges` : `${edge.kind} · one recorded edge`);
+  const state = rollup
+    ? `${edge.resolved} resolved, ${edge.count - edge.resolved} candidate`
+    : edge.links[0].state;
+  kind.append(stroke, rollup ? `${edge.kind} · summarises ${edge.count} edges · ${state}` : `${edge.kind} · one recorded edge · ${state}`);
 
   const say = $("#edge-say");
   const candidate = edge.count - edge.resolved;
@@ -3075,12 +3081,13 @@ function fillImpact(bare) {
     button.type = "button";
     const dot = document.createElement("i");
     dot.className = "swatch";
+    dot.setAttribute("aria-hidden", "true");
     dot.style.background = COLOR[hit.cls];
     const name = document.createElement("span");
     name.className = "name";
     name.textContent = nameOf(id);
     const small = document.createElement("small");
-    small.textContent = `${hit.hop} ${hit.hop === 1 ? "step" : "steps"}`;
+    small.textContent = `${hit.cls}, ${hit.hop} ${hit.hop === 1 ? "step" : "steps"}`;
     button.append(dot, name, small);
     button.addEventListener("click", () => focusOn(id));
     li.append(button);
@@ -3166,9 +3173,10 @@ function applySearch(query) {
   matches.replaceChildren();
   searchHits = [];
   searchIndex = -1;
+  search.removeAttribute("aria-activedescendant");
   const text = query.trim().toLowerCase();
   if (!tree || text === "") {
-    matches.hidden = true;
+    closeMatches();
     return;
   }
   for (const item of tree.values()) {
@@ -3192,12 +3200,17 @@ function applySearch(query) {
     }
   }
   searchHits.sort((a, b) => a.score - b.score || a.item.name.length - b.item.name.length || a.item.name.localeCompare(b.item.name));
-  for (const hit of searchHits.slice(0, 12)) {
+  searchHits.slice(0, 12).forEach((hit, index) => {
     const li = document.createElement("li");
+    li.setAttribute("role", "presentation");
     const button = document.createElement("button");
     button.type = "button";
+    button.id = `match-${index}`;
+    button.setAttribute("role", "option");
+    button.setAttribute("aria-selected", "false");
     const dot = document.createElement("i");
     dot.className = "dot";
+    dot.setAttribute("aria-hidden", "true");
     dot.style.background = COLOR[hit.item.kind];
     const name = document.createElement("span");
     name.className = "name";
@@ -3213,17 +3226,32 @@ function applySearch(query) {
       badge.style.color = COLOR[mark];
       badge.textContent = mark;
       button.append(badge);
+      button.setAttribute("aria-label", `${hit.item.name}, ${hit.item.kind} in ${hit.item.path || "the repository"}, marked ${mark}`);
     }
     button.addEventListener("click", () => pickHit(hit.id));
     li.append(button);
     matches.append(li);
-  }
+  });
   if (searchHits.length === 0 || searchHits.length > 12) {
     const status = document.createElement("li");
+    status.setAttribute("role", "presentation");
     status.textContent = searchHits.length === 0 ? "No symbol has that name." : `12 of ${searchHits.length}. Keep typing to narrow.`;
     matches.append(status);
   }
+  openMatches();
+}
+
+// Open or close the results listbox, keeping the combobox's ARIA state and the
+// active-descendant pointer in step. Closing clears the keyboard cursor.
+function openMatches() {
   matches.hidden = false;
+  search.setAttribute("aria-expanded", "true");
+}
+
+function closeMatches() {
+  matches.hidden = true;
+  search.setAttribute("aria-expanded", "false");
+  search.removeAttribute("aria-activedescendant");
 }
 
 function moveSearch(step) {
@@ -3232,12 +3260,20 @@ function moveSearch(step) {
   }
   const buttons = matches.querySelectorAll("button");
   searchIndex = clamp(searchIndex + step, 0, buttons.length - 1);
-  buttons.forEach((button, index) => button.classList.toggle("active", index === searchIndex));
-  buttons[searchIndex]?.scrollIntoView({ block: "nearest" });
+  buttons.forEach((button, index) => {
+    const active = index === searchIndex;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", String(active));
+  });
+  const active = buttons[searchIndex];
+  if (active) {
+    search.setAttribute("aria-activedescendant", active.id);
+    active.scrollIntoView({ block: "nearest" });
+  }
 }
 
 function pickHit(id) {
-  matches.hidden = true;
+  closeMatches();
   search.blur();
   focusOn(id);
 }
@@ -3533,7 +3569,13 @@ function renderJourney() {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = nameOf(step.id);
-    button.disabled = index === journey.stack.length - 1;
+    const current = index === journey.stack.length - 1;
+    button.disabled = current;
+    if (current) {
+      button.setAttribute("aria-current", "step");
+    } else {
+      button.setAttribute("aria-label", `Back to step ${index + 1}, ${nameOf(step.id)}`);
+    }
     button.addEventListener("click", () => journeyJumpTo(index));
     trail.append(button);
   });
@@ -3557,6 +3599,7 @@ function renderJourneyHere(step) {
   name.className = "name";
   const swatch = document.createElement("i");
   swatch.className = "swatch";
+  swatch.setAttribute("aria-hidden", "true");
   swatch.style.background = COLOR[item.kind];
   name.append(swatch, item.name);
   if (node && node.is_entrypoint) {
@@ -3681,6 +3724,8 @@ function buildHopButton(hop, index) {
   wrap.append(rel);
   button.append(wrap, buildHopTag(hop.state));
   button.title = symbols.get(hop.id)?.qualified_name || nameOf(hop.id);
+  const certainty = hop.state === "candidate" ? "guess" : hop.state === "structure" ? "structure" : "recorded";
+  button.setAttribute("aria-label", `${nameOf(hop.id)}, ${hop.relation}, ${certainty}`);
   button.addEventListener("click", () => journeyAdvance(hop));
   journeyHopButtons.push(button);
   return button;
@@ -3839,8 +3884,12 @@ function renderContext() {
     el.className = current ? "seg current" : "seg";
     el.textContent = text;
     el.title = text;
+    if (current) {
+      el.setAttribute("aria-current", "true");
+    }
     if (onClick) {
       el.type = "button";
+      el.setAttribute("aria-label", `Go to ${text}`);
       el.addEventListener("click", onClick);
     }
     return el;
@@ -3959,7 +4008,7 @@ document.addEventListener("click", (event) => {
     menu.hidden = true;
   }
   if (!matches.hidden && !event.target.closest(".search")) {
-    matches.hidden = true;
+    closeMatches();
   }
 });
 
