@@ -361,6 +361,16 @@
       .evidence { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; font-size: 12px; }
       .evidence li { padding: 6px 8px; border-radius: 8px; background: rgba(8, 14, 26, 0.45); }
       .evidence li span { color: var(--mist); }
+      .evidence button {
+        display: block;
+        width: 100%;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: inherit;
+        text-align: left;
+        font: inherit;
+      }
       #source-note { margin: 0 0 12px; font-size: 12px; color: var(--mist); }
 
       /* Source */
@@ -612,6 +622,7 @@
         #wave { top: 76px; }
         .tool span.label { display: none; }
         .tool, .bar-button, .picker { min-height: 44px; }
+        .hop, .journey-start, #actions button, #presets .preset, #matches button, .reach button { min-height: 44px; }
       }
       @media (max-width: 560px) {
         #bar { flex-wrap: wrap; }
@@ -635,10 +646,11 @@
       </div>
       <p id="request" hidden></p>
       <label class="search" for="search">
-        <span class="sr">Search</span>
-        <input id="search" type="search" placeholder="Search symbols" autocomplete="off" disabled />
+        <span class="sr">Search symbols</span>
+        <input id="search" type="search" placeholder="Search symbols" autocomplete="off" disabled
+          role="combobox" aria-expanded="false" aria-controls="matches" aria-autocomplete="list" aria-haspopup="listbox" />
         <kbd>/</kbd>
-        <ul id="matches" class="glass" hidden></ul>
+        <ul id="matches" class="glass" role="listbox" aria-label="Search results" hidden></ul>
       </label>
       <button type="button" class="bar-button" id="toggle-lens" aria-pressed="false" aria-controls="lens">Filters</button>
       <label class="picker">Open graph
@@ -729,7 +741,7 @@
           <p id="recorded-doc-text"></p>
         </div>
       </section>
-      <div id="actions"></div>
+      <div id="actions" role="group" aria-label="Actions"></div>
       <p id="source-note" hidden></p>
       <section id="source" aria-label="Source" hidden>
         <header id="source-head">

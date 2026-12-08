@@ -40,6 +40,7 @@ step 7; without it, step 7 shows a recorded location instead of the code.
 | 7 | Open source at the span | The source pane shows the recorded file with the symbol's lines highlighted | step 7 |
 | 8 | Return to the overview | Collapsing drops back to the module-scale map; you are not lost among leaves | step 8 |
 | 9 | Use Back | Inside a journey, Back restores the previous selection | step 9 |
+| 10 | Walk it again without a mouse | Tab reaches every control; `/` focuses search, arrows move the results, Enter selects; arrow keys walk the tree; `[`/`]` and digit keys drive the journey; Escape backs out — all nine steps complete by keyboard alone, with each selection announced | `check_keyboard_a11y.mjs` |
 
 ## Robustness contracts
 
@@ -51,6 +52,8 @@ silently. They are checked by the same script and by pytest.
 | A non-version-1 or structurally broken graph is refused with a plain message, not a crash | `check_newcomer_walkthrough.mjs` (client) and `tests/unit/test_graph_builder.py::test_json_rejects_a_broken_graph` (server) |
 | The viewer never imports the analysis pipeline (the page stays a pure reader) | `tests/unit/test_view.py::test_the_viewer_does_not_import_the_pipeline` |
 | First paint is a module-only overview with the edge model deferred | `tests/browser/check_performance.mjs` |
+| Search, trail, path, journey and edge controls carry screen-reader names and certainty is text, not colour alone | `tests/browser/check_keyboard_a11y.mjs` |
+| `prefers-reduced-motion` is honoured and phone tap targets are ≥ 44px | `tests/browser/check_keyboard_a11y.mjs` (checks 7–8) |
 
 ## Requirements
 
