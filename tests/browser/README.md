@@ -49,3 +49,21 @@ are single-digit milliseconds (edge model ~5 ms, interactions ~3–5 ms). The
 overview draws only module-scale nodes, per-parent children are capped at a
 `SHOW_STEP` block with a "show more" control, and `prefers-reduced-motion` turns
 off camera and layout animation.
+
+## Edge inspector (issue #35)
+
+```
+node tests/browser/check_edge_inspector.mjs
+```
+
+It opens the tree until relationship edges form, then verifies:
+
+- a single recorded edge shows the qualified source and target symbols and one
+  factual sentence built only from the edge and its `path:line` evidence;
+- a rollup states how many edges it summarises, is labelled a summary rather
+  than one edge, and lists its contributing edges;
+- no invented "purpose" text appears anywhere in the inspector;
+- selecting an edge highlights it;
+- the **Calls only** quick preset narrows the filters to `CALLS`, is shown as
+  pressed, names itself in the context bar, and clears when clicked again;
+- no console errors occur.
