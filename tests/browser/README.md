@@ -90,3 +90,28 @@ link breaks:
 - Back inside a journey restores the prior selection;
 - a non-version-1 or structurally broken graph is refused with a plain message
   instead of crashing, and no console errors occur.
+
+## Keyboard and accessibility (issue #39)
+
+```
+node tests/browser/check_keyboard_a11y.mjs
+```
+
+It proves the viewer is usable without a mouse and never carries status by
+colour alone. On CodeGraph's own graph it verifies:
+
+- the search box is an ARIA combobox whose `aria-expanded` tracks the results
+  list, whose options carry `role="option"`, and whose keyboard cursor moves
+  `aria-activedescendant`/`aria-selected`;
+- `/` focuses search and Escape clears it, from real key events (no mouse);
+- inspector crumbs, context-bar path segments and the journey trail carry
+  accessible names and mark the current step with `aria-current`;
+- journey hop buttons name their symbol, relation and certainty in one label;
+- an edge's certainty is written as a word (resolved/candidate), not drawn only
+  as a line style;
+- `prefers-reduced-motion` removes the inspector entrance animation;
+- phone-width tap targets are at least 44px;
+- no console errors occur.
+
+Requirements and overrides are the same as the other checks. Defaults here are
+`VIEW_PORT=8781`, `CDP_PORT=9337`, so it can run alongside the walkthrough.
