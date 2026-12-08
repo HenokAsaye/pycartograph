@@ -18,7 +18,7 @@ src/changegraph/
 └── cli.py              Command-line interface
 ```
 
-See [docs/architecture.md](docs/architecture.md) for the stage contracts and dependency rules, and `docs/CodeGraph Research and Implementation Plan.docx` for the full plan.
+See [docs/learning_workflow.md](docs/learning_workflow.md) to learn how to use CodeGraph on an unfamiliar repository. For the stage contracts and dependency rules see [docs/architecture.md](docs/architecture.md).
 
 ## Development
 
