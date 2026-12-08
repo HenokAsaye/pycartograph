@@ -47,6 +47,16 @@ const COL_GAP = 64;
 const SHOW_STEP = 40;
 const MOVE = 0.38;
 const VERB = { CALLS: "calls", IMPORTS: "imports", INHERITS: "inherits from" };
+const VERB_BASE = { CALLS: "call", IMPORTS: "import", INHERITS: "inherit from" };
+// Quick filter presets. Each one is a complete checkbox state, so whether a
+// preset is "active" is derived from the current filters (see detectPreset)
+// rather than stored — a manual checkbox change cannot leave it out of step.
+const STATES = ["resolved", "candidate", "unresolved"];
+const PRESETS = {
+  calls: { label: "Calls only", kinds: ["CALLS"], states: STATES },
+  imports: { label: "Imports only", kinds: ["IMPORTS"], states: STATES },
+  resolved: { label: "Resolved only", kinds: LINK_KINDS, states: ["resolved"] },
+};
 const REL = [
   { label: "Callers", kind: "CALLS", dir: "in" },
   { label: "Callees", kind: "CALLS", dir: "out" },
@@ -2382,6 +2392,7 @@ function showDetail(id) {
   }
   fillFields(rows);
   showRecorded(node);
+  $("#edge-say").hidden = true;
 
   const actions = $("#actions");
   actions.replaceChildren();
@@ -2841,15 +2852,97 @@ function relationGroup(label, color, items) {
   return group;
 }
 
+/* A clicked relationship is a rollup of one or more recorded edges that share
+   the same two on-screen nodes and kind. A single edge shows the symbols it
+   connects and one factual sentence; a rollup says plainly how many edges it
+   stands for and lists them, so it never reads as one source-level edge. The
+   source is always the dependent and the target the dependency, for calls,
+   imports and inheritance alike. Nothing here is invented: every field and
+   every sentence is built from the recorded edge and its evidence. */
+
+const EVIDENCE_CAP = 40;
+
+function qualifiedOf(id) {
+  const node = symbols.get(id);
+  return (node && node.qualified_name) || nameOf(id);
+}
+
+function kindOf(id) {
+  return symbols.get(id)?.kind ?? tree.get(id)?.kind ?? "";
+}
+
+function edgeLocation(evidence) {
+  if (!evidence || !evidence.path) {
+    return "";
+  }
+  return evidence.line !== null && evidence.line !== undefined
+    ? `${evidence.path}:${evidence.line}`
+    : evidence.path;
+}
+
+// One sentence stating exactly what a single recorded edge records. Candidate
+// edges are phrased as unverified so a guess is never read as a fact.
+function singleEdgeSentence(link) {
+  const src = qualifiedOf(link.source);
+  const tgt = qualifiedOf(link.target);
+  const at = edgeLocation(link.evidence) ? ` at ${edgeLocation(link.evidence)}` : "";
+  if (link.state === "candidate") {
+    return `${src} may ${VERB_BASE[link.kind]} ${tgt} (candidate ${link.kind}, not verified)${at}.`;
+  }
+  return `${src} ${VERB[link.kind]} ${tgt} (resolved ${link.kind})${at}.`;
+}
+
+function rollupSentence(edge, fromName, toName) {
+  const candidate = edge.count - edge.resolved;
+  const breakdown = candidate > 0 ? `${edge.resolved} resolved, ${candidate} candidate` : `${edge.resolved} resolved`;
+  return `This line summarises ${edge.count} recorded ${edge.kind} edges from ${fromName} to ${toName} — ${breakdown}. It is not a single edge.`;
+}
+
+function contributingEdges(edge) {
+  const group = document.createElement("div");
+  group.className = "group";
+  const head = document.createElement("h3");
+  head.append("Contributing edges");
+  const small = document.createElement("small");
+  small.textContent = String(edge.count);
+  head.append(small);
+  const list = document.createElement("ul");
+  list.className = "evidence";
+  for (const link of edge.links.slice(0, EVIDENCE_CAP)) {
+    const li = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.style.cssText = "all:unset;cursor:pointer;display:block";
+    button.textContent = `${qualifiedOf(link.source)} ${VERB[link.kind]} ${qualifiedOf(link.target)}${link.state === "candidate" ? " (candidate)" : ""}`;
+    button.title = "Go to the source symbol";
+    button.addEventListener("click", () => focusOn(link.source));
+    const where = document.createElement("span");
+    const loc = edgeLocation(link.evidence);
+    where.textContent = ` ${loc}${link.evidence.method ? `, ${link.evidence.method}` : ""}`;
+    li.append(button, where);
+    list.append(li);
+  }
+  if (edge.links.length > EVIDENCE_CAP) {
+    const li = document.createElement("li");
+    li.textContent = `${edge.links.length - EVIDENCE_CAP} more not shown`;
+    list.append(li);
+  }
+  group.append(head, list);
+  return group;
+}
+
 function showEdge(edge) {
   pickedEdge = edge;
   selected = "";
   refreshFocus();
   inspector.hidden = false;
   $("#crumbs").replaceChildren();
-  const from = nameOf(bodies.get(edge.a).treeId);
-  const to = nameOf(bodies.get(edge.b).treeId);
-  $("#detail-title").textContent = `${from} ${VERB[edge.kind]} ${to}`;
+
+  const rollup = edge.count > 1;
+  const fromName = nameOf(bodies.get(edge.a).treeId);
+  const toName = nameOf(bodies.get(edge.b).treeId);
+  $("#detail-title").textContent = `${fromName} ${VERB[edge.kind]} ${toName}`;
+
   const kind = $("#detail-kind");
   kind.replaceChildren();
   const stroke = document.createElement("i");
@@ -2858,11 +2951,35 @@ function showEdge(edge) {
   if (edge.resolved === 0) {
     stroke.style.borderTopStyle = "dashed";
   }
-  kind.append(stroke, `${edge.kind}, ${edge.count} recorded ${edge.count === 1 ? "edge" : "edges"}`);
-  fillFields([
-    ["Resolved", String(edge.resolved)],
-    ["Candidate", String(edge.count - edge.resolved)],
-  ]);
+  kind.append(stroke, rollup ? `${edge.kind} · summarises ${edge.count} edges` : `${edge.kind} · one recorded edge`);
+
+  const say = $("#edge-say");
+  const candidate = edge.count - edge.resolved;
+  say.textContent = rollup ? rollupSentence(edge, fromName, toName) : singleEdgeSentence(edge.links[0]);
+  say.hidden = false;
+
+  if (rollup) {
+    fillFields([
+      ["Relationship", edge.kind],
+      ["Direction", "dependent → dependency"],
+      ["Summarises", `${edge.count} edges`],
+      ["Resolved", String(edge.resolved)],
+      ["Candidate", String(candidate)],
+    ]);
+  } else {
+    const link = edge.links[0];
+    fillFields([
+      ["Source", `${kindOf(link.source)} ${qualifiedOf(link.source)}`.trim()],
+      ["Target", `${kindOf(link.target)} ${qualifiedOf(link.target)}`.trim()],
+      ["Relationship", edge.kind],
+      ["Direction", "dependent → dependency"],
+      ["State", link.state],
+      ["Evidence", edgeLocation(link.evidence)],
+      ["Method", link.evidence.method],
+    ]);
+  }
+  showRecorded(null);
+
   const actions = $("#actions");
   actions.replaceChildren();
   const both = document.createElement("button");
@@ -2878,32 +2995,16 @@ function showEdge(edge) {
     cam.fit = { until: now() + 1.2, ids: null, zoomIn: false };
   });
   actions.append(both);
+
   $("#source-note").hidden = true;
+  $("#source").hidden = true;
   $("#neighborhood").hidden = true;
+
   const box = $("#relations");
   box.replaceChildren();
-  const head = document.createElement("h3");
-  head.textContent = "Evidence";
-  const list = document.createElement("ul");
-  list.className = "evidence";
-  for (const link of edge.links.slice(0, 40)) {
-    const li = document.createElement("li");
-    const button = document.createElement("button");
-    button.type = "button";
-    button.style.cssText = "all:unset;cursor:pointer;display:block";
-    button.textContent = `${nameOf(link.source)} ${VERB[link.kind]} ${nameOf(link.target)}${link.state === "candidate" ? " (candidate)" : ""}`;
-    button.addEventListener("click", () => focusOn(link.source));
-    const where = document.createElement("span");
-    where.textContent = ` ${link.evidence.path}${link.evidence.line !== null ? `:${link.evidence.line}` : ""}${link.evidence.method ? `, ${link.evidence.method}` : ""}`;
-    li.append(button, where);
-    list.append(li);
+  if (rollup) {
+    box.append(contributingEdges(edge));
   }
-  if (edge.links.length > 40) {
-    const li = document.createElement("li");
-    li.textContent = `${edge.links.length - 40} more`;
-    list.append(li);
-  }
-  box.append(head, list);
   fillImpact();
   renderContext();
 }
@@ -2915,6 +3016,7 @@ function showImpactOnly() {
   $("#detail-kind").replaceChildren();
   fillFields([]);
   showRecorded(null);
+  $("#edge-say").hidden = true;
   $("#actions").replaceChildren();
   $("#source-note").hidden = true;
   $("#neighborhood").hidden = true;
@@ -3773,11 +3875,24 @@ function renderContext() {
   }
 
   renderContextFilters();
+  refreshPresetButtons();
 }
 
 function renderContextFilters() {
   const el = $("#where-filters");
   el.replaceChildren();
+  const pipe = () => {
+    const span = document.createElement("span");
+    span.className = "pipe";
+    span.textContent = "|";
+    return span;
+  };
+  const preset = detectPreset();
+  if (preset) {
+    const chip = document.createElement("b");
+    chip.textContent = PRESETS[preset].label;
+    el.append(chip, pipe());
+  }
   const kindLabel = { CALLS: "Calls", IMPORTS: "Imports", INHERITS: "Inherits" };
   const kinds = LINK_KINDS.filter((k) => filters.kinds.has(k)).map((k) => kindLabel[k]);
   const states = ["resolved", "candidate", "unresolved"].filter((s) => filters.states.has(s));
@@ -3789,10 +3904,7 @@ function renderContextFilters() {
   ];
   parts.forEach((text, index) => {
     if (index > 0) {
-      const pipe = document.createElement("span");
-      pipe.className = "pipe";
-      pipe.textContent = "|";
-      el.append(pipe);
+      el.append(pipe());
     }
     el.append(text);
   });
@@ -3802,6 +3914,9 @@ function renderContextFilters() {
 
 $("#filters").addEventListener("change", applyFilters);
 $("#states").addEventListener("change", applyFilters);
+for (const button of document.querySelectorAll("#presets button")) {
+  button.addEventListener("click", () => applyPreset(button.dataset.preset));
+}
 $("#direction").addEventListener("change", (event) => {
   direction = event.target.value;
   refreshFocus();
@@ -3979,6 +4094,43 @@ function applyFilters() {
     showEdge(pickedEdge);
   }
   renderContext();
+}
+
+// Which preset, if any, the current filters exactly match. Derived so the
+// buttons and the context bar stay true even after a manual checkbox change.
+function detectPreset() {
+  for (const [name, preset] of Object.entries(PRESETS)) {
+    const kindsMatch = preset.kinds.length === filters.kinds.size && preset.kinds.every((k) => filters.kinds.has(k));
+    const statesMatch = preset.states.length === filters.states.size && preset.states.every((s) => filters.states.has(s));
+    if (kindsMatch && statesMatch) {
+      return name;
+    }
+  }
+  return null;
+}
+
+// Apply a preset by setting the checkboxes it stands for, then running the
+// normal filter path. Clicking the active preset clears back to everything.
+function applyPreset(name) {
+  const preset = PRESETS[name];
+  if (!preset) {
+    return;
+  }
+  const target = detectPreset() === name ? { kinds: LINK_KINDS, states: STATES } : preset;
+  for (const input of document.querySelectorAll('input[name="kind"]')) {
+    input.checked = target.kinds.includes(input.value);
+  }
+  for (const input of document.querySelectorAll('input[name="state"]')) {
+    input.checked = target.states.includes(input.value);
+  }
+  applyFilters();
+}
+
+function refreshPresetButtons() {
+  const active = detectPreset();
+  for (const button of document.querySelectorAll("#presets button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.preset === active));
+  }
 }
 
 reduceMotion.addEventListener("change", () => {
