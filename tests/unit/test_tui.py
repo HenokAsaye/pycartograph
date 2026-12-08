@@ -168,3 +168,49 @@ def test_visualize_opens_graph_json_in_the_browser(tmp_path: Path, monkeypatch) 
             assert "Drawing graph.json" in str(pilot.app.query_one("#status").render())
 
     asyncio.run(run())
+
+
+def test_visualize_passes_the_project_root_to_the_viewer(tmp_path: Path, monkeypatch) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    repo = tmp_path / "entry-repo"
+    repo.mkdir()
+    _git(repo, "init")
+    _git(repo, "config", "user.email", "henokasaye77@gmail.com")
+    _git(repo, "config", "user.name", "HenokAsaye")
+    app_py = repo / "app.py"
+    app_py.write_text(
+        "def main():\n    pass\n\n\nif __name__ == '__main__':\n    main()\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "app.py")
+    _git(repo, "commit", "-m", "add app")
+    opened: list[str] = []
+    monkeypatch.setattr("changegraph.tui.webbrowser.open", lambda url: opened.append(url) or True)
+
+    async def run() -> None:
+        app = CodeGraphApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.press("enter")
+            await pilot.pause()
+            pilot.app.open_location(str(repo))
+            await _settle(pilot)
+            await pilot.click("#visualize")
+            await pilot.pause()
+            assert opened
+
+            # The viewer received the root: source is served and names the repo.
+            capabilities = json.loads(
+                urllib.request.urlopen(opened[-1] + "capabilities.json").read()
+            )
+            assert capabilities["source"] is True
+            assert capabilities["repository"] == repo.name
+
+            # The status hint teaches where the map starts, and offers the
+            # startup journey because app.py has a __main__ entry point.
+            status = str(pilot.app.query_one("#status").render())
+            assert "overview starts at modules" in status
+            assert "startup journey" in status
+
+    asyncio.run(run())
