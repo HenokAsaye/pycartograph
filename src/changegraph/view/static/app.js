@@ -275,13 +275,17 @@ function load(payload, fileName, ticket) {
   $("#dock").hidden = false;
   search.disabled = false;
   search.value = "";
+  marksOnly = false;
+  marksOnlyBox.checked = false;
+  const graphHasMarks = graph.nodes.some((node) => node.mark);
+  $("#mark-filter").hidden = !graphHasMarks;
   closeMatches();
   showRequest(graph.request);
   hideInspector();
   wave.hidden = true;
   renderContext();
   announce(`${fileName} open. ${graph.nodes.length} symbols.`);
-  if (graph.nodes.some((node) => node.mark)) {
+  if (graphHasMarks) {
     window.setTimeout(() => {
       if (tree && ticket === generation) {
         playRecorded();
@@ -2386,6 +2390,9 @@ function showDetail(id) {
     rows.push(["Qualified name", node.qualified_name]);
     rows.push(["File", node.path]);
     rows.push(["Lines", lineSpan(node)]);
+    if (node.mark) {
+      rows.push(["Mark", `${node.mark} — from comparing two revisions, not a runtime guarantee anything breaks`]);
+    }
   } else {
     rows.push(["Folder", item.path]);
   }
@@ -3141,6 +3148,13 @@ function hideInspector() {
 let searchHits = [];
 let searchIndex = -1;
 let searchTimer = 0;
+let marksOnly = false;
+
+const marksOnlyBox = $("#marks-only");
+marksOnlyBox.addEventListener("change", () => {
+  marksOnly = marksOnlyBox.checked;
+  applySearch(search.value);
+});
 
 search.addEventListener("input", () => {
   window.clearTimeout(searchTimer);
@@ -3175,7 +3189,7 @@ function applySearch(query) {
   searchIndex = -1;
   search.removeAttribute("aria-activedescendant");
   const text = query.trim().toLowerCase();
-  if (!tree || text === "") {
+  if (!tree || (text === "" && !marksOnly)) {
     closeMatches();
     return;
   }
@@ -3183,10 +3197,16 @@ function applySearch(query) {
     if (item.id === "") {
       continue;
     }
+    const mark = item.symbol && item.symbol.mark;
+    if (marksOnly && !mark) {
+      continue;
+    }
     const name = item.name.toLowerCase();
     const qualified = (item.symbol && item.symbol.qualified_name.toLowerCase()) || item.path.toLowerCase();
     let score = -1;
-    if (name === text) {
+    if (text === "") {
+      score = 0;
+    } else if (name === text) {
       score = 0;
     } else if (name.startsWith(text)) {
       score = 1;
@@ -3199,7 +3219,16 @@ function applySearch(query) {
       searchHits.push({ id: item.id, score, item });
     }
   }
-  searchHits.sort((a, b) => a.score - b.score || a.item.name.length - b.item.name.length || a.item.name.localeCompare(b.item.name));
+  searchHits.sort((a, b) => {
+    if (marksOnly) {
+      const rankOf = (hit) => (hit.item.symbol && hit.item.symbol.mark ? RANK[hit.item.symbol.mark] : MARKS.length);
+      const byRank = rankOf(a) - rankOf(b);
+      if (byRank !== 0) {
+        return byRank;
+      }
+    }
+    return a.score - b.score || a.item.name.length - b.item.name.length || a.item.name.localeCompare(b.item.name);
+  });
   searchHits.slice(0, 12).forEach((hit, index) => {
     const li = document.createElement("li");
     li.setAttribute("role", "presentation");
@@ -3235,7 +3264,14 @@ function applySearch(query) {
   if (searchHits.length === 0 || searchHits.length > 12) {
     const status = document.createElement("li");
     status.setAttribute("role", "presentation");
-    status.textContent = searchHits.length === 0 ? "No symbol has that name." : `12 of ${searchHits.length}. Keep typing to narrow.`;
+    status.textContent =
+      searchHits.length === 0
+        ? text === "" && marksOnly
+          ? "Nothing in this graph is marked."
+          : "No symbol has that name."
+        : text === ""
+          ? `12 of ${searchHits.length} marked symbols.`
+          : `12 of ${searchHits.length}. Keep typing to narrow.`;
     matches.append(status);
   }
   openMatches();
@@ -3316,6 +3352,12 @@ const JOURNEY_TYPES = {
     lead: "Walk a class: its bases, subclasses, methods, and the code that calls them.",
     hops: (id) => classHops(id),
     empty: "This class has no recorded bases, subclasses, methods or callers.",
+  },
+  impact: {
+    title: "Understand this change",
+    lead: "Start at what changed, then follow recorded callers and importers outward. Marks come from comparing two revisions — not a runtime guarantee anything breaks.",
+    hops: (id) => impactHops(id),
+    empty: "Nothing recorded in this graph calls or imports this.",
   },
 };
 
@@ -3434,7 +3476,72 @@ function classHops(id) {
   };
 }
 
+// Walk the active impact run (from playRecorded or simulate) one hop at a
+// time, in the same direct → transitive → uncertain order the wave paints.
+// Reuses impact.hits rather than recomputing it, so the journey always
+// matches what is lit up on screen.
+function impactHops(id) {
+  if (!impact) {
+    return { groups: [], unresolved: [] };
+  }
+  const also = [];
+  const here = impact.hits.get(id);
+  // Only offer the other change sites at the very first step. Showing them
+  // at every changed node the walk later lands on would let two changed
+  // symbols bounce back and forth between each other's "also changed" list
+  // forever, instead of making progress outward.
+  const atStart = Boolean(journey) && journey.stack.length === 1 && journey.stack[0].id === id;
+  if (atStart && here && here.hop === 0) {
+    for (const [otherId, hit] of impact.hits) {
+      if (hit.hop === 0 && otherId !== id && tree.has(otherId)) {
+        also.push({ id: otherId, relation: "also changed in this revision", kind: "CONTAINS", state: "structure", evidence: null });
+      }
+    }
+  }
+  const direct = [];
+  const transitive = [];
+  const uncertain = [];
+  const byCls = { direct, transitive, uncertain };
+  for (const [otherId, hit] of impact.hits) {
+    if (hit.from !== id || !tree.has(otherId) || !byCls[hit.cls]) {
+      continue;
+    }
+    byCls[hit.cls].push({
+      id: otherId,
+      relation: `${hit.cls} impact`,
+      kind: hit.link ? hit.link.kind : "CONTAINS",
+      state: hit.cls === "uncertain" ? "candidate" : hit.link ? hit.link.state : "resolved",
+      evidence: hit.link ? hit.link.evidence : null,
+    });
+  }
+  for (const group of [also, direct, transitive, uncertain]) {
+    group.sort((a, b) => nameOf(a.id).localeCompare(nameOf(b.id)));
+  }
+  return {
+    groups: [
+      { label: "Also changed", hops: also },
+      { label: "Direct impact", hops: direct },
+      { label: "Transitive impact", hops: transitive },
+      { label: "Uncertain impact", hops: uncertain },
+    ],
+    unresolved: [],
+  };
+}
+
 function journeyStartNode(type, startId) {
+  if (type === "impact") {
+    if (!impact) {
+      return null;
+    }
+    if (startId && tree.has(startId) && impact.hits.get(startId)?.hop === 0) {
+      return startId;
+    }
+    const origins = [...impact.hits.entries()]
+      .filter(([originId, hit]) => hit.hop === 0 && tree.has(originId))
+      .map(([originId]) => originId)
+      .sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+    return origins[0] ?? null;
+  }
   if (type === "startup") {
     const ids = entryPointIds();
     if (ids.length === 0) {
@@ -3770,6 +3877,9 @@ function journeyAlternatives(id) {
   if (moduleId && journey.type !== "module") {
     out.push({ type: "module", startId: moduleId, hint: `tour ${nameOf(moduleId)}` });
   }
+  if (impact && journey.type !== "impact") {
+    out.push({ type: "impact", startId: null, hint: "walk the recorded change" });
+  }
   return out;
 }
 
@@ -3791,7 +3901,12 @@ function buildStartButton(type, startId, hint) {
   const enabled = journeyStartNode(type, startId) !== null;
   button.disabled = !enabled;
   if (!enabled) {
-    sub.textContent = type === "startup" ? "no entry point recorded" : "select a matching symbol first";
+    sub.textContent =
+      type === "startup"
+        ? "no entry point recorded"
+        : type === "impact"
+          ? "play a recorded or simulated change first"
+          : "select a matching symbol first";
   }
   button.addEventListener("click", () => startJourney(type, startId));
   return button;
@@ -3819,6 +3934,7 @@ function journeyChooser(reason) {
     { type: "dependents", startId: sel || null, hint: sel ? `what depends on ${nameOf(sel)}` : "pick a symbol first" },
     { type: "module", startId: node && node.kind === "module" ? sel : null, hint: node && node.kind === "module" ? `tour ${node.name}` : "pick a file first" },
     { type: "class", startId: node && node.kind === "class" ? sel : null, hint: node && node.kind === "class" ? `explore ${node.name}` : "pick a class first" },
+    { type: "impact", startId: null, hint: impact ? "walk from what changed" : "play a recorded or simulated change first" },
   ];
   const wrap = document.createElement("div");
   wrap.className = "alts";
@@ -4002,6 +4118,7 @@ $("#wave-replay").addEventListener("click", () => {
   }
 });
 $("#wave-open").addEventListener("click", openAffected);
+$("#wave-walk").addEventListener("click", () => startJourney("impact", null));
 $("#wave-clear").addEventListener("click", clearImpact);
 document.addEventListener("click", (event) => {
   if (!menu.hidden && !menu.contains(event.target)) {
