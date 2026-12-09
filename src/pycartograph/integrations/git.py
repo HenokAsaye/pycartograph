@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -361,7 +362,7 @@ def compare(
             "--no-textconv",
             *span,
         ],
-        env=_git_env(None),
+        env=_git_env(),
     )
     if completed.returncode != 0:
         message = completed.stderr.strip() or "git diff failed"
@@ -606,7 +607,7 @@ def _revision_exists(root: Path, revision: str) -> bool:
         return False
     completed = _run(
         ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}"],
-        env=_git_env(None),
+        env=_git_env(),
     )
     return completed.returncode == 0
 
@@ -614,7 +615,7 @@ def _revision_exists(root: Path, revision: str) -> bool:
 def _origin_url(root: Path) -> str:
     completed = _run(
         ["git", "-C", str(root), "remote", "get-url", "origin"],
-        env=_git_env(None),
+        env=_git_env(),
     )
     return completed.stdout.strip() if completed.returncode == 0 else ""
 
@@ -645,7 +646,7 @@ def _run(args: list[str], *, env: dict[str, str]) -> subprocess.CompletedProcess
 
 
 def _git(args: list[str], *, token: str | None = None, url: str | None = None) -> None:
-    completed = _run(args, env=_git_env(token))
+    completed = _run(_with_token_header(args, token), env=_git_env())
     if completed.returncode == 0:
         return
     message = completed.stderr.strip() or "git failed"
@@ -654,9 +655,23 @@ def _git(args: list[str], *, token: str | None = None, url: str | None = None) -
     raise GitError(message)
 
 
+def _with_token_header(args: list[str], token: str | None) -> list[str]:
+    """Add a bearer-token auth header scoped to github.com, for this command only.
+
+    This works the same way on Windows, macOS, and Linux: it needs no helper
+    script or executable bit, unlike ``GIT_ASKPASS``.
+    """
+
+    if not token:
+        return args
+    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    header = f"http.https://github.com/.extraheader=AUTHORIZATION: basic {basic}"
+    return [args[0], "-c", header, *args[1:]]
+
+
 def _quiet_git(args: list[str]) -> None:
     try:
-        subprocess.run(args, capture_output=True, text=True, check=False, env=_git_env(None))
+        subprocess.run(args, capture_output=True, text=True, check=False, env=_git_env())
     except (FileNotFoundError, PermissionError):
         pass
 
@@ -666,39 +681,15 @@ def _has_commit(destination: Path) -> bool:
         return False
     completed = _run(
         ["git", "-C", str(destination), "rev-parse", "--verify", "HEAD"],
-        env=_git_env(None),
+        env=_git_env(),
     )
     return completed.returncode == 0
 
 
-def _git_env(token: str | None) -> dict[str, str]:
+def _git_env() -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env["GIT_TERMINAL_PROMPT"] = "0"
-    if token:
-        env["PYCARTOGRAPH_GITHUB_TOKEN"] = token
-        env["GIT_ASKPASS"] = str(_askpass_program())
-        env["GIT_CONFIG_COUNT"] = "1"
-        env["GIT_CONFIG_KEY_0"] = "credential.helper"
-        env["GIT_CONFIG_VALUE_0"] = ""
     return env
-
-
-def _askpass_program() -> Path:
-    configured = os.environ.get("XDG_CACHE_HOME")
-    base = Path(configured) if configured else Path.home() / ".cache"
-    path = base / "pycartograph" / "askpass.sh"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.parent.chmod(0o700)
-    path.write_text(
-        "#!/bin/sh\n"
-        'case "$1" in\n'
-        '  *[Uu]sername*) printf "%s\\n" "x-access-token" ;;\n'
-        '  *) printf "%s\\n" "$PYCARTOGRAPH_GITHUB_TOKEN" ;;\n'
-        "esac\n",
-        encoding="utf-8",
-    )
-    path.chmod(0o700)
-    return path
 
 
 def _auth_failure(url: str, message: str) -> bool:
