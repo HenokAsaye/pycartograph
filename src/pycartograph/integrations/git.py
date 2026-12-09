@@ -14,8 +14,8 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
-from changegraph.graph.models import Node, ProgramGraph
-from changegraph.integrations.models import (
+from pycartograph.graph.models import Node, ProgramGraph
+from pycartograph.integrations.models import (
     FileChange,
     GitAuthError,
     GitError,
@@ -71,7 +71,7 @@ def checkout_directory(url: str) -> Path:
     leaf = re.sub(r"[^A-Za-z0-9._-]", "-", leaf) or "repo"
     configured = os.environ.get("XDG_CACHE_HOME")
     base = Path(configured) if configured else Path.home() / ".cache"
-    return base / "codegraph" / "repos" / f"{leaf}-{digest}"
+    return base / "pycartograph" / "repos" / f"{leaf}-{digest}"
 
 
 def acquire(url: str, destination: Path, *, token: str | None = None) -> Path:
@@ -136,7 +136,7 @@ def _acquire_one(url: str, destination: Path, *, token: str | None) -> Path:
 def _refresh_clone(destination: Path, url: str, token: str | None) -> None:
     """Move a cached clone to the remote's current default branch.
 
-    The cache belongs to CodeGraph, so a forced update on the remote replaces
+    The cache belongs to PyCartograph, so a forced update on the remote replaces
     what is here instead of stopping the refresh.
     """
 
@@ -149,14 +149,23 @@ def _refresh_clone(destination: Path, url: str, token: str | None) -> None:
             "fetch",
             "--quiet",
             url,
-            "+HEAD:refs/codegraph/remote-head",
+            "+HEAD:refs/pycartograph/remote-head",
             "+refs/heads/*:refs/remotes/origin/*",
         ],
         token=token,
         url=url,
     )
     _git(
-        ["git", *_NO_HOOKS, "-C", place, "reset", "--hard", "--quiet", "refs/codegraph/remote-head"]
+        [
+            "git",
+            *_NO_HOOKS,
+            "-C",
+            place,
+            "reset",
+            "--hard",
+            "--quiet",
+            "refs/pycartograph/remote-head",
+        ]
     )
 
 
@@ -238,7 +247,7 @@ def list_authored_pull_requests(
 
     author = username.strip()
     if not author:
-        raise GitError("Save a GitHub username with codegraph config.")
+        raise GitError("Save a GitHub username with pycartograph config.")
     if _GITHUB_NAME.fullmatch(author) is None:
         raise GitError(f"{author} is not a GitHub username.")
     query = urllib.parse.urlencode({"q": f"author:{author} type:pr is:open", "per_page": "100"})
@@ -294,7 +303,7 @@ def revision_worktree(root: str | Path, revision: str) -> Iterator[Path]:
 
     name = _checked_revision(revision)
     place_root = str(root)
-    parent = Path(tempfile.mkdtemp(prefix="codegraph-"))
+    parent = Path(tempfile.mkdtemp(prefix="pycartograph-"))
     place = parent / "tree"
     _quiet_git(["git", "-C", place_root, "worktree", "prune"])
     try:
@@ -433,7 +442,7 @@ def _pull_request_sides(
     repo = pull.group("repo").removesuffix(".git")
     number = pull.group("number")
     base = _checked_revision(_pull_request_base(owner, repo, number, token))
-    head = f"refs/codegraph/pr/{number}"
+    head = f"refs/pycartograph/pr/{number}"
     origin = _origin_url(root)
     _git(
         [
@@ -502,7 +511,7 @@ def _github_json(url: str, token: str | None, *, denied: str) -> tuple[object, s
         raise GitError("Refusing to send a GitHub request outside api.github.com.")
     headers = {
         "Accept": "application/vnd.github+json",
-        "User-Agent": "codegraph",
+        "User-Agent": "pycartograph",
     }
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -668,7 +677,7 @@ def _git_env(token: str | None) -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env["GIT_TERMINAL_PROMPT"] = "0"
     if token:
-        env["CODEGRAPH_GITHUB_TOKEN"] = token
+        env["PYCARTOGRAPH_GITHUB_TOKEN"] = token
         env["GIT_ASKPASS"] = str(_askpass_program())
         env["GIT_CONFIG_COUNT"] = "1"
         env["GIT_CONFIG_KEY_0"] = "credential.helper"
@@ -679,14 +688,14 @@ def _git_env(token: str | None) -> dict[str, str]:
 def _askpass_program() -> Path:
     configured = os.environ.get("XDG_CACHE_HOME")
     base = Path(configured) if configured else Path.home() / ".cache"
-    path = base / "codegraph" / "askpass.sh"
+    path = base / "pycartograph" / "askpass.sh"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.parent.chmod(0o700)
     path.write_text(
         "#!/bin/sh\n"
         'case "$1" in\n'
         '  *[Uu]sername*) printf "%s\\n" "x-access-token" ;;\n'
-        '  *) printf "%s\\n" "$CODEGRAPH_GITHUB_TOKEN" ;;\n'
+        '  *) printf "%s\\n" "$PYCARTOGRAPH_GITHUB_TOKEN" ;;\n'
         "esac\n",
         encoding="utf-8",
     )
