@@ -8,23 +8,23 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from changegraph.cli import app
-from changegraph.view.server import Viewer, safe_source
+from pycartograph.cli import app
+from pycartograph.view.server import Viewer, safe_source
 
 runner = CliRunner()
 
 
 def test_the_viewer_does_not_import_the_pipeline() -> None:
     blocked = (
-        "changegraph.repository",
-        "changegraph.parsing",
-        "changegraph.symbols",
-        "changegraph.integrations",
-        "changegraph.project",
-        "changegraph.analysis",
-        "changegraph.graph",
+        "pycartograph.repository",
+        "pycartograph.parsing",
+        "pycartograph.symbols",
+        "pycartograph.integrations",
+        "pycartograph.project",
+        "pycartograph.analysis",
+        "pycartograph.graph",
     )
-    root = Path("src/changegraph/view")
+    root = Path("src/pycartograph/view")
     imported: list[str] = []
     for path in root.rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))

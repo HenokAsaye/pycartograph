@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from changegraph.repository.models import LanguageProfile, ScanOptions, ScanRootError
-from changegraph.repository.scanner import find_root, scan
+from pycartograph.repository.models import LanguageProfile, ScanOptions, ScanRootError
+from pycartograph.repository.scanner import find_root, scan
 
 
 def _options(**kwargs) -> ScanOptions:
