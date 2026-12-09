@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from changegraph.cli import app
+from pycartograph.cli import app
 
 runner = CliRunner()
 
@@ -43,7 +43,7 @@ def _repository(tmp_path: Path) -> Path:
 
 
 def test_cli_does_not_import_the_pipeline_stages() -> None:
-    source = Path("src/changegraph/cli.py").read_text(encoding="utf-8")
+    source = Path("src/pycartograph/cli.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     imported: list[str] = []
     for node in ast.walk(tree):
@@ -52,10 +52,10 @@ def test_cli_does_not_import_the_pipeline_stages() -> None:
         if isinstance(node, ast.Import):
             imported.extend(alias.name for alias in node.names)
     blocked = (
-        "changegraph.repository",
-        "changegraph.parsing",
-        "changegraph.symbols",
-        "changegraph.integrations",
+        "pycartograph.repository",
+        "pycartograph.parsing",
+        "pycartograph.symbols",
+        "pycartograph.integrations",
     )
     assert not any(name.startswith(blocked) for name in imported)
 
@@ -72,7 +72,7 @@ def test_config_stays_outside_the_repository(
         app,
         ["config", "--username", "HenokAsaye", "--email", "henokasaye77@gmail.com"],
     )
-    saved = home / "codegraph" / "config.json"
+    saved = home / "pycartograph" / "config.json"
 
     assert result.exit_code == 0
     assert json.loads(saved.read_text(encoding="utf-8")) == {
@@ -92,7 +92,7 @@ def test_a_bad_email_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     result = runner.invoke(app, ["config", "--username", "HenokAsaye", "--email", "not-an-email"])
 
     assert result.exit_code == 1
-    assert not (tmp_path / "home" / "codegraph" / "config.json").exists()
+    assert not (tmp_path / "home" / "pycartograph" / "config.json").exists()
 
 
 def test_no_command_prints_help_when_nobody_is_at_the_terminal() -> None:
@@ -148,7 +148,7 @@ def test_impact_writes_text_json_and_both_graphs(
     payload = json.loads(summary.read_text(encoding="utf-8"))
     assert "github_username" not in payload
     assert "github_email" not in payload
-    saved = json.loads((home / "codegraph" / "config.json").read_text(encoding="utf-8"))
+    saved = json.loads((home / "pycartograph" / "config.json").read_text(encoding="utf-8"))
     assert saved["github_username"] == "HenokAsaye"
     assert saved["github_email"] == "henokasaye77@gmail.com"
     assert payload["before"] == "HEAD~1"
@@ -223,15 +223,15 @@ def test_an_option_shaped_revision_is_refused_and_writes_nothing(tmp_path: Path)
 
 
 def test_the_tui_and_cli_share_settings_instead_of_cli_privates() -> None:
-    source = Path("src/changegraph/tui.py").read_text(encoding="utf-8")
+    source = Path("src/pycartograph/tui.py").read_text(encoding="utf-8")
     imported = {
         node.module
         for node in ast.walk(ast.parse(source))
         if isinstance(node, ast.ImportFrom) and node.module
     }
 
-    assert "changegraph.cli" not in imported
-    assert not any(name.startswith("changegraph.integrations") for name in imported)
+    assert "pycartograph.cli" not in imported
+    assert not any(name.startswith("pycartograph.integrations") for name in imported)
 
 
 def test_graph_command_writes_the_repository_json(tmp_path: Path) -> None:
@@ -255,7 +255,7 @@ def test_graph_command_records_history(tmp_path: Path, monkeypatch: pytest.Monke
     result = runner.invoke(app, ["graph", "--root", str(repo), "--output", str(output)])
     assert result.exit_code == 0, result.stdout + result.stderr
 
-    from changegraph import history
+    from pycartograph import history
 
     saved = history.load()
     assert len(saved) == 1
@@ -267,7 +267,7 @@ def test_history_command_lists_saved_repositories(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
-    from changegraph import history
+    from pycartograph import history
 
     repo = tmp_path / "myrepo"
     repo.mkdir()
