@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from changegraph.repository.constants import DEFAULT_MAX_BYTES
+from pycartograph.repository.constants import DEFAULT_MAX_BYTES
 
 
 class ScanRootError(ValueError):
@@ -21,7 +21,7 @@ class LanguageProfile:
 
 
 def _default_language() -> LanguageProfile:
-    from changegraph.repository.python import PYTHON
+    from pycartograph.repository.python import PYTHON
 
     return PYTHON
 
