@@ -2,7 +2,7 @@
 
 ``build`` is the compiled extension's entry point when it was built, and
 ``None`` otherwise. The pure Python builder is the default; builder.py uses this
-one only when ``CODEGRAPH_NATIVE_BUILDER=1`` opts into it and it was built.
+one only when ``PYCARTOGRAPH_NATIVE_BUILDER=1`` opts into it and it was built.
 """
 
 from __future__ import annotations
@@ -13,6 +13,6 @@ from typing import Any
 build: Callable[[Any, Any], Any] | None
 
 try:
-    from changegraph.graph._builder import build  # type: ignore[no-redef]
+    from pycartograph.graph._builder import build  # type: ignore[no-redef]
 except ImportError:
     build = None
