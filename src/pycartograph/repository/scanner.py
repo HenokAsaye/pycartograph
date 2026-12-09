@@ -3,11 +3,11 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from changegraph.repository.constants import (
+from pycartograph.repository.constants import (
     UNIVERSAL_EXCLUDED_DIR_NAMES,
     UNIVERSAL_ROOT_MARKERS,
 )
-from changegraph.repository.models import (
+from pycartograph.repository.models import (
     LanguageProfile,
     ScanError,
     ScanOptions,
@@ -16,7 +16,7 @@ from changegraph.repository.models import (
     SourceDirectory,
     SourceFile,
 )
-from changegraph.repository.python import PYTHON
+from pycartograph.repository.python import PYTHON
 
 
 def find_root(start: Path | str, language: LanguageProfile | None = None) -> Path:
