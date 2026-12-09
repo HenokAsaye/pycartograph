@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-from changegraph.graph import GraphError, build_graph, from_json, to_json
-from changegraph.parsing import parse_source
-from changegraph.symbols.models import (
+from pycartograph.graph import GraphError, build_graph, from_json, to_json
+from pycartograph.parsing import parse_source
+from pycartograph.symbols.models import (
     Definition,
     ModuleExtract,
     Resolution,
