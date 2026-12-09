@@ -4,16 +4,47 @@ build-backend = "hatchling.build"
 
 [project]
 name = "changegraph"
-version = "0.0.0"
+version = "0.1.0"
 description = "Local-first program graph construction and change-impact analysis for Python repositories."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [
+    { name = "Henok Asaye", email = "henokasaye77@gmail.com" },
+]
+maintainers = [
+    { name = "Henok Asaye", email = "henokasaye77@gmail.com" },
+]
+keywords = [
+    "ast",
+    "static-analysis",
+    "call-graph",
+    "impact-analysis",
+    "code-graph",
+    "python",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Debuggers",
+]
 requires-python = ">=3.11"
 dependencies = [
     "textual>=8.2",
     "typer>=0.26",
 ]
+
+[project.urls]
+Homepage = "https://github.com/HenokAsaye/CodeGraph"
+Repository = "https://github.com/HenokAsaye/CodeGraph"
+Issues = "https://github.com/HenokAsaye/CodeGraph/issues"
+Changelog = "https://github.com/HenokAsaye/CodeGraph/releases"
 
 [project.scripts]
 codegraph = "changegraph.cli:main"
