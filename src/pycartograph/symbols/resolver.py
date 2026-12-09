@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from changegraph.symbols.models import (
+from pycartograph.symbols.models import (
     CallRef,
     Definition,
     ImportRef,
