@@ -17,7 +17,7 @@
 // VIEW_PORT (default 8782), CDP_PORT (default 9338).
 
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, existsSync } from "node:fs";
+import { mkdtempSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -67,35 +67,38 @@ async function main() {
     process.exit(2);
   }
 
-  // 1. Build a real impact graph from two commits of this repository. A few
-  //    candidate ranges are tried because which one yields every mark class
-  //    (changed/direct/transitive/uncertain) shifts as history grows.
-  const ranges = [
-    ["HEAD~4", "HEAD~3"],
-    ["HEAD~5", "HEAD~4"],
-    ["HEAD~3", "HEAD~2"],
-    ["HEAD~2", "HEAD~1"],
-    ["HEAD~1", "HEAD"],
-  ];
+  // 1. Build a real impact graph by diffing two consecutive commits of this
+  //    repository. Which pair actually touches Python source (so the graph
+  //    has nodes at all) and which pair also yields every mark class shifts
+  //    as history grows — a pair that only touches docs/metadata (a LICENSE
+  //    or pyproject.toml commit, say) produces a graph with zero nodes, which
+  //    is useless for this check even though the CLI exits 0. So candidates
+  //    are generated out to HEAD~20 and each is required to actually produce
+  //    a non-empty graph, not merely a successful exit.
+  const ranges = Array.from({ length: 20 }, (_, i) => [`HEAD~${i + 1}`, `HEAD~${i}`]);
   let builtRange = null;
   for (const [before, after] of ranges) {
     const built = spawnSync(
       PYTHON,
-      ["-m", "changegraph.cli", "impact", before, after, "--graph", graphPath, "--root", "."],
+      ["-m", "pycartograph.cli", "impact", before, after, "--graph", graphPath, "--root", "."],
       { stdio: ["ignore", "ignore", "inherit"] },
     );
-    if (built.status === 0 && existsSync(graphPath)) {
+    if (built.status !== 0 || !existsSync(graphPath)) {
+      continue;
+    }
+    const graph = JSON.parse(readFileSync(graphPath, "utf8"));
+    if (graph.nodes.length > 0 && graph.nodes.some((n) => n.mark === "changed")) {
       builtRange = [before, after];
       break;
     }
   }
   if (!builtRange) {
-    console.error("Could not build an impact graph. Is the changegraph package installed?");
+    console.error("Could not build a non-empty impact graph. Is the pycartograph package installed?");
     process.exit(2);
   }
 
   // 2. Start the viewer and headless Chrome.
-  run(PYTHON, ["-m", "changegraph.cli", "view", graphPath, "--root", ".", "--port", VIEW_PORT]);
+  run(PYTHON, ["-m", "pycartograph.cli", "view", graphPath, "--root", ".", "--port", VIEW_PORT]);
   run(CHROME, [
     "--headless=new",
     "--disable-gpu",
