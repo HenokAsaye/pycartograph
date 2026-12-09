@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from changegraph import history
+from pycartograph import history
 
 
 @pytest.fixture(autouse=True)
