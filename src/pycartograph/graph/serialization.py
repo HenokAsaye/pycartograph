@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from changegraph.graph.models import (
+from pycartograph.graph.models import (
     EDGE_KINDS,
     NODE_KINDS,
     RESOLUTION_STATES,
