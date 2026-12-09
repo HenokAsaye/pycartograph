@@ -2,10 +2,10 @@
 
 from pathlib import Path
 
-from changegraph.graph.builder import build_graph
-from changegraph.parsing import absolute_imports, import_module_names, parse_source
-from changegraph.project import Project
-from changegraph.symbols.resolver import bind_imports, resolve
+from pycartograph.graph.builder import build_graph
+from pycartograph.parsing import absolute_imports, import_module_names, parse_source
+from pycartograph.project import Project
+from pycartograph.symbols.resolver import bind_imports, resolve
 
 
 def test_a_src_layout_package_drops_the_folder_its_imports_leave_out() -> None:
