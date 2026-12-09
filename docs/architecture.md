@@ -1,6 +1,6 @@
 # Architecture
 
-CodeGraph is a pipeline of independent stages. Each stage accepts a typed input and returns a typed output, so it can be built and tested without the stages around it.
+PyCartograph is a pipeline of independent stages. Each stage accepts a typed input and returns a typed output, so it can be built and tested without the stages around it.
 
 ```text
 Repository → scanner → parser → resolver → graph builder → graph
@@ -105,7 +105,7 @@ Each reported symbol is classified as direct, transitive, or uncertain, and incl
 
 ## Execution model
 
-CodeGraph reads source text and parses it with `ast`. It never imports or executes repository code. The scanner also enforces file-size limits and refuses paths that resolve outside the repository root.
+PyCartograph reads source text and parses it with `ast`. It never imports or executes repository code. The scanner also enforces file-size limits and refuses paths that resolve outside the repository root.
 
 ## Testing boundaries
 
