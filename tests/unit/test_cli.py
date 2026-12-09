@@ -172,6 +172,7 @@ def test_a_repository_link_is_cloned_and_the_graph_path_is_absolute(
 ) -> None:
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("COLUMNS", "300")
     work = tmp_path / "work"
     work.mkdir()
     monkeypatch.chdir(work)
@@ -201,7 +202,11 @@ def test_a_pull_request_link_with_a_second_revision_is_refused(tmp_path: Path) -
     assert "link alone" in result.stderr
 
 
-def test_an_option_shaped_revision_is_refused_and_writes_nothing(tmp_path: Path) -> None:
+def test_an_option_shaped_revision_is_refused_and_writes_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("COLUMNS", "300")
     repo = _repository(tmp_path)
     planted = tmp_path / "planted.txt"
 
