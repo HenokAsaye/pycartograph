@@ -1,11 +1,11 @@
 # Newcomer learning walkthrough
 
 The release gate for the "Repository learning platform" milestone. It proves a
-newcomer can learn CodeGraph *using CodeGraph itself*: open the repository in
+newcomer can learn PyCartograph *using PyCartograph itself*: open the repository in
 the viewer, follow one recorded path end to end, and read the source behind it,
 without ever seeing invented explanations or getting lost.
 
-Work through the nine steps below by hand against CodeGraph's own graph before a
+Work through the nine steps below by hand against PyCartograph's own graph before a
 release. Every step also has automated coverage (last column) so regressions are
 caught between manual passes; run that with:
 
@@ -20,8 +20,8 @@ in order. Exit code `0` means the whole walk passed.
 ## Setup
 
 ```
-codegraph graph --root . --output graph.json
-codegraph view graph.json --root .
+pycartograph graph --root . --output graph.json
+pycartograph view graph.json --root .
 ```
 
 Open the printed URL. `--root .` is what lets the source pane read files in
@@ -57,6 +57,6 @@ silently. They are checked by the same script and by pytest.
 
 ## Requirements
 
-The `changegraph` package installed in the active environment and a
+The `pycartograph` package installed in the active environment and a
 Chrome/Chromium binary. Overrides for the script: `PYTHON`, `CHROME`,
 `VIEW_PORT`, `CDP_PORT`.
