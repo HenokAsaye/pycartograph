@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from changegraph.graph.models import Node, ProgramGraph
-from changegraph.integrations import GitError, changed_symbol_ids, compare
-from changegraph.integrations.git import (
+from pycartograph.graph.models import Node, ProgramGraph
+from pycartograph.integrations import GitError, changed_symbol_ids, compare
+from pycartograph.integrations.git import (
     _PULL_REQUEST,
     _as_branch_name,
     _candidate_urls,
@@ -17,7 +17,7 @@ from changegraph.integrations.git import (
     normalize_repository_url,
     resolve_comparison,
 )
-from changegraph.integrations.models import FileChange, LineRange
+from pycartograph.integrations.models import FileChange, LineRange
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -167,8 +167,8 @@ def test_a_github_shortcut_becomes_an_https_link(tmp_path: Path, monkeypatch) ->
     )
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     one = checkout_directory("https://github.com/HenokAsaye/CodeGraph")
-    other = checkout_directory("https://github.com/other/CodeGraph")
-    assert one.parent == tmp_path / "codegraph" / "repos"
+    other = checkout_directory("https://github.com/other/PyCartograph")
+    assert one.parent == tmp_path / "pycartograph" / "repos"
     assert one != other
 
 
@@ -242,7 +242,7 @@ def test_a_token_is_offered_through_askpass(
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     env = _git_env("secret-token")
     script = Path(env["GIT_ASKPASS"])
-    assert env["CODEGRAPH_GITHUB_TOKEN"] == "secret-token"
+    assert env["PYCARTOGRAPH_GITHUB_TOKEN"] == "secret-token"
     assert script.read_text(encoding="utf-8").count("x-access-token") == 1
     assert env["GIT_CONFIG_VALUE_0"] == ""
 

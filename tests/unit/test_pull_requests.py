@@ -11,9 +11,9 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from changegraph.cli import app
-from changegraph.integrations.git import github_owner_repo, list_authored_pull_requests
-from changegraph.project import Project
+from pycartograph.cli import app
+from pycartograph.integrations.git import github_owner_repo, list_authored_pull_requests
+from pycartograph.project import Project
 
 runner = CliRunner()
 
