@@ -1,7 +1,7 @@
-"""The GitHub name, email, and token CodeGraph keeps on this machine.
+"""The GitHub name, email, and token PyCartograph keeps on this machine.
 
-Everything lives under ``$XDG_CONFIG_HOME/codegraph`` (``~/.config/codegraph``
-by default), outside any repository CodeGraph reads.
+Everything lives under ``$XDG_CONFIG_HOME/pycartograph`` (``~/.config/pycartograph``
+by default), outside any repository PyCartograph reads.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ def acceptable_email(value: str) -> bool:
 def config_path() -> Path:
     configured = os.environ.get("XDG_CONFIG_HOME")
     home = Path(configured) if configured else Path.home() / ".config"
-    return home / "codegraph" / "config.json"
+    return home / "pycartograph" / "config.json"
 
 
 def token_path() -> Path:
@@ -71,9 +71,9 @@ def save_identity(identity: Identity) -> Path:
 
 
 def load_token() -> str | None:
-    """Return the token from ``CODEGRAPH_GITHUB_TOKEN`` or the saved token file."""
+    """Return the token from ``PYCARTOGRAPH_GITHUB_TOKEN`` or the saved token file."""
 
-    env = os.environ.get("CODEGRAPH_GITHUB_TOKEN", "").strip()
+    env = os.environ.get("PYCARTOGRAPH_GITHUB_TOKEN", "").strip()
     if env:
         return env
     path = token_path()
