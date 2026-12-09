@@ -36,8 +36,8 @@ const CHROME =
     (name) => spawnSync("which", [name]).status === 0,
   );
 
-const BUILDER_MODULE = "changegraph.graph.builder";
-const BUILD_GRAPH = "changegraph.graph.builder.build_graph";
+const BUILDER_MODULE = "pycartograph.graph.builder";
+const BUILD_GRAPH = "pycartograph.graph.builder.build_graph";
 
 const work = mkdtempSync(join(tmpdir(), "cg-a11y-"));
 const graphPath = join(work, "graph.json");
@@ -78,15 +78,15 @@ async function main() {
 
   const built = spawnSync(
     PYTHON,
-    ["-m", "changegraph.cli", "graph", "--root", ".", "--output", graphPath],
+    ["-m", "pycartograph.cli", "graph", "--root", ".", "--output", graphPath],
     { stdio: "inherit" },
   );
   if (built.status !== 0 || !existsSync(graphPath)) {
-    console.error("Could not build the graph. Is the changegraph package installed?");
+    console.error("Could not build the graph. Is the pycartograph package installed?");
     process.exit(2);
   }
 
-  run(PYTHON, ["-m", "changegraph.cli", "view", graphPath, "--root", ".", "--port", VIEW_PORT]);
+  run(PYTHON, ["-m", "pycartograph.cli", "view", graphPath, "--root", ".", "--port", VIEW_PORT]);
   run(CHROME, [
     "--headless=new",
     "--disable-gpu",
