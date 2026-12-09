@@ -23,6 +23,10 @@ from pycartograph.integrations.models import (
     RemotePullRequest,
 )
 
+_GIT_MISSING = (
+    "Git is required for this command but was not found on PATH. Install git and try again."
+)
+
 _GITHUB_SHORT = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _GITHUB_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}")
 _PULL_REQUEST = re.compile(
@@ -344,7 +348,7 @@ def compare(
     older = _checked_revision(before)
     newer = _checked_revision(after)
     span = [f"{older}...{newer}"] if from_branch_point else [older, newer]
-    completed = subprocess.run(
+    completed = _run(
         [
             "git",
             "-C",
@@ -357,9 +361,6 @@ def compare(
             "--no-textconv",
             *span,
         ],
-        capture_output=True,
-        text=True,
-        check=False,
         env=_git_env(None),
     )
     if completed.returncode != 0:
@@ -603,22 +604,16 @@ def _revision_exists(root: Path, revision: str) -> bool:
         name = _checked_revision(revision)
     except GitError:
         return False
-    completed = subprocess.run(
+    completed = _run(
         ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}"],
-        capture_output=True,
-        text=True,
-        check=False,
         env=_git_env(None),
     )
     return completed.returncode == 0
 
 
 def _origin_url(root: Path) -> str:
-    completed = subprocess.run(
+    completed = _run(
         ["git", "-C", str(root), "remote", "get-url", "origin"],
-        capture_output=True,
-        text=True,
-        check=False,
         env=_git_env(None),
     )
     return completed.stdout.strip() if completed.returncode == 0 else ""
@@ -640,14 +635,17 @@ def _token_for(url: str, token: str | None) -> str | None:
     return token
 
 
+def _run(args: list[str], *, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """Run a git command, turning a missing or unrunnable executable into ``GitError``."""
+
+    try:
+        return subprocess.run(args, capture_output=True, text=True, check=False, env=env)
+    except (FileNotFoundError, PermissionError) as exc:
+        raise GitError(_GIT_MISSING) from exc
+
+
 def _git(args: list[str], *, token: str | None = None, url: str | None = None) -> None:
-    completed = subprocess.run(
-        args,
-        capture_output=True,
-        text=True,
-        check=False,
-        env=_git_env(token),
-    )
+    completed = _run(args, env=_git_env(token))
     if completed.returncode == 0:
         return
     message = completed.stderr.strip() or "git failed"
@@ -657,17 +655,17 @@ def _git(args: list[str], *, token: str | None = None, url: str | None = None) -
 
 
 def _quiet_git(args: list[str]) -> None:
-    subprocess.run(args, capture_output=True, text=True, check=False, env=_git_env(None))
+    try:
+        subprocess.run(args, capture_output=True, text=True, check=False, env=_git_env(None))
+    except (FileNotFoundError, PermissionError):
+        pass
 
 
 def _has_commit(destination: Path) -> bool:
     if not (destination / ".git").is_dir():
         return False
-    completed = subprocess.run(
+    completed = _run(
         ["git", "-C", str(destination), "rev-parse", "--verify", "HEAD"],
-        capture_output=True,
-        text=True,
-        check=False,
         env=_git_env(None),
     )
     return completed.returncode == 0
