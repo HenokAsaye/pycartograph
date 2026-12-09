@@ -1,5 +1,6 @@
 """Git tests use a temporary repository and a hand-built graph."""
 
+import base64
 import subprocess
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from pycartograph.integrations.git import (
     _git_env,
     _quiet_git,
     _run,
+    _with_token_header,
     acquire,
     checkout_directory,
     normalize_repository_url,
@@ -237,16 +239,31 @@ def test_a_github_link_tries_ssh_before_https() -> None:
     assert _candidate_urls("file:///tmp/repo") == ("file:///tmp/repo",)
 
 
-def test_a_token_is_offered_through_askpass(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-    env = _git_env("secret-token")
-    script = Path(env["GIT_ASKPASS"])
-    assert env["PYCARTOGRAPH_GITHUB_TOKEN"] == "secret-token"
-    assert script.read_text(encoding="utf-8").count("x-access-token") == 1
-    assert env["GIT_CONFIG_VALUE_0"] == ""
+def test_a_token_is_offered_as_a_scoped_auth_header() -> None:
+    args = _with_token_header(["git", "fetch"], "secret-token")
+
+    assert args[0] == "git"
+    assert args[1] == "-c"
+    assert args[2].startswith("http.https://github.com/.extraheader=")
+    assert args[3:] == ["fetch"]
+    basic = base64.b64encode(b"x-access-token:secret-token").decode()
+    assert args[2] == f"http.https://github.com/.extraheader=AUTHORIZATION: basic {basic}"
+
+
+def test_no_token_leaves_the_git_arguments_unchanged() -> None:
+    args = ["git", "fetch"]
+
+    assert _with_token_header(args, None) is args
+
+
+def test_git_env_carries_no_askpass_or_token_machinery(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PYCARTOGRAPH_GITHUB_TOKEN", raising=False)
+
+    env = _git_env()
+
+    assert "GIT_ASKPASS" not in env
+    assert "PYCARTOGRAPH_GITHUB_TOKEN" not in env
+    assert env["GIT_TERMINAL_PROMPT"] == "0"
 
 
 def test_acquire_clones_a_link_and_updates_the_same_folder(
@@ -295,8 +312,6 @@ def test_a_missing_git_executable_does_not_crash_quiet_cleanup(monkeypatch, fail
 
 
 def test_run_passes_through_a_normal_git_failure(tmp_path: Path) -> None:
-    completed = _run(
-        ["git", "-C", str(tmp_path), "rev-parse", "no-such-revision"], env=_git_env(None)
-    )
+    completed = _run(["git", "-C", str(tmp_path), "rev-parse", "no-such-revision"], env=_git_env())
 
     assert completed.returncode != 0
