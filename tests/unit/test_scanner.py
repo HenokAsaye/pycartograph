@@ -89,7 +89,11 @@ def test_scan_reports_symlink_files_that_leave_the_root(tmp_path: Path) -> None:
     outside = tmp_path.parent / f"{tmp_path.name}-outside.py"
     outside.write_text("secret = True\n", encoding="utf-8")
     _write(tmp_path / "inside.py", "inside = True\n")
-    (tmp_path / "escape.py").symlink_to(outside)
+    try:
+        (tmp_path / "escape.py").symlink_to(outside)
+    except (OSError, NotImplementedError):
+        outside.unlink()
+        return
 
     try:
         result = scan(tmp_path, _options())
@@ -104,10 +108,15 @@ def test_scan_reports_symlink_files_that_leave_the_root(tmp_path: Path) -> None:
 
 def test_scan_does_not_follow_symlinks_inside_the_root(tmp_path: Path) -> None:
     _write(tmp_path / "pkg" / "real.py", "real = True\n")
-    (tmp_path / "pkg" / "alias.py").symlink_to(tmp_path / "pkg" / "real.py")
     outside = tmp_path.parent / f"{tmp_path.name}-linked-tree"
     _write(outside / "evil.py", "evil = True\n")
-    (tmp_path / "linked").symlink_to(outside, target_is_directory=True)
+    try:
+        (tmp_path / "pkg" / "alias.py").symlink_to(tmp_path / "pkg" / "real.py")
+        (tmp_path / "linked").symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        (outside / "evil.py").unlink()
+        outside.rmdir()
+        return
 
     try:
         result = scan(tmp_path, _options())
