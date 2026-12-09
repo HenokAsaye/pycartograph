@@ -1,15 +1,15 @@
 """Class bases are resolved from hand-written extracts and parsed files."""
 
-from changegraph.graph import build_graph
-from changegraph.parsing import parse_source
-from changegraph.symbols.models import (
+from pycartograph.graph import build_graph
+from pycartograph.parsing import parse_source
+from pycartograph.symbols.models import (
     Definition,
     ImportRef,
     ModuleExtract,
     SourceSpan,
     SymbolRef,
 )
-from changegraph.symbols.resolver import resolve, resolve_bases
+from pycartograph.symbols.resolver import resolve, resolve_bases
 
 
 def _span(path: str, line: int, end_line: int | None = None, end_col: int = 1) -> SourceSpan:

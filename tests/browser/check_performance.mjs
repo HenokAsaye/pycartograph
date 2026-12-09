@@ -75,15 +75,15 @@ async function main() {
 
   const built = spawnSync(
     PYTHON,
-    ["-m", "changegraph.cli", "graph", "--root", ".", "--output", graphPath],
+    ["-m", "pycartograph.cli", "graph", "--root", ".", "--output", graphPath],
     { stdio: "inherit" },
   );
   if (built.status !== 0 || !existsSync(graphPath)) {
-    console.error("Could not build the graph. Is the changegraph package installed?");
+    console.error("Could not build the graph. Is the pycartograph package installed?");
     process.exit(2);
   }
 
-  run(PYTHON, ["-m", "changegraph.cli", "view", graphPath, "--root", ".", "--port", VIEW_PORT]);
+  run(PYTHON, ["-m", "pycartograph.cli", "view", graphPath, "--root", ".", "--port", VIEW_PORT]);
   run(CHROME, [
     "--headless=new",
     "--disable-gpu",

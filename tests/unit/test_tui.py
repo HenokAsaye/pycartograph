@@ -8,7 +8,7 @@ from pathlib import Path
 
 from textual.widgets import DataTable, Tree
 
-from changegraph.tui import _SPLASH_ART, CodeGraphApp, SplashScreen, paint
+from pycartograph.tui import _SPLASH_ART, PyCartographApp, SplashScreen, paint
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -70,11 +70,11 @@ def test_the_title_is_colored_ascii() -> None:
 
 def test_the_session_opens_on_the_title_then_the_workspace(tmp_path: Path) -> None:
     async def run() -> None:
-        app = CodeGraphApp()
+        app = PyCartographApp()
         async with app.run_test(size=(100, 36)) as pilot:
             assert isinstance(pilot.app.screen, SplashScreen)
             assert "______" in str(pilot.app.screen.query_one("#banner").render())
-            assert "CodeGraph" in str(pilot.app.screen.query_one("#splash-name").render())
+            assert "PyCartograph" in str(pilot.app.screen.query_one("#splash-name").render())
             await pilot.press("enter")
             await pilot.pause()
             assert pilot.app.query_one("#catalog", Tree)
@@ -95,7 +95,7 @@ def test_opening_a_repository_fills_the_catalog_and_results(
     repo = _repository(tmp_path)
 
     async def run() -> None:
-        app = CodeGraphApp()
+        app = PyCartographApp()
         async with app.run_test(size=(110, 40)) as pilot:
             await pilot.press("enter")
             await pilot.pause()
@@ -132,7 +132,7 @@ def test_opening_a_repository_fills_the_catalog_and_results(
 
 def test_impact_asks_for_branches_or_a_pull_request() -> None:
     async def run() -> None:
-        app = CodeGraphApp()
+        app = PyCartographApp()
         async with app.run_test(size=(110, 40)) as pilot:
             await pilot.press("enter")
             await pilot.pause()
@@ -158,10 +158,10 @@ def test_visualize_opens_graph_json_in_the_browser(tmp_path: Path, monkeypatch) 
     monkeypatch.chdir(work)
     repo = _repository(tmp_path)
     opened: list[str] = []
-    monkeypatch.setattr("changegraph.tui.webbrowser.open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr("pycartograph.tui.webbrowser.open", lambda url: opened.append(url) or True)
 
     async def run() -> None:
-        app = CodeGraphApp()
+        app = PyCartographApp()
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.press("enter")
             await pilot.pause()
@@ -198,10 +198,10 @@ def test_visualize_passes_the_project_root_to_the_viewer(tmp_path: Path, monkeyp
     _git(repo, "add", "app.py")
     _git(repo, "commit", "-m", "add app")
     opened: list[str] = []
-    monkeypatch.setattr("changegraph.tui.webbrowser.open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr("pycartograph.tui.webbrowser.open", lambda url: opened.append(url) or True)
 
     async def run() -> None:
-        app = CodeGraphApp()
+        app = PyCartographApp()
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.press("enter")
             await pilot.pause()
@@ -233,7 +233,7 @@ def test_the_recent_tab_lists_history_and_opens_a_saved_graph(tmp_path: Path, mo
     work.mkdir()
     monkeypatch.chdir(work)
 
-    from changegraph import history
+    from pycartograph import history
 
     repo = tmp_path / "saved-repo"
     repo.mkdir()
@@ -242,10 +242,10 @@ def test_the_recent_tab_lists_history_and_opens_a_saved_graph(tmp_path: Path, mo
     history.record(repo, graph, node_count=3, edge_count=1)
 
     opened: list[str] = []
-    monkeypatch.setattr("changegraph.tui.webbrowser.open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr("pycartograph.tui.webbrowser.open", lambda url: opened.append(url) or True)
 
     async def run() -> None:
-        app = CodeGraphApp()
+        app = PyCartographApp()
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.press("enter")
             await pilot.pause()

@@ -1,6 +1,6 @@
 """Import bindings are built from hand-written extracts. Calls stay unresolved."""
 
-from changegraph.symbols.models import (
+from pycartograph.symbols.models import (
     CallRef,
     Definition,
     ImportRef,
@@ -8,7 +8,7 @@ from changegraph.symbols.models import (
     SourceSpan,
     SymbolRef,
 )
-from changegraph.symbols.resolver import bind_imports
+from pycartograph.symbols.resolver import bind_imports
 
 
 def _span(path: str, line: int, end_line: int | None = None, end_col: int = 1) -> SourceSpan:

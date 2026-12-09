@@ -1,7 +1,7 @@
 """The symbol index is built from hand-written extracts. It does not resolve names."""
 
-from changegraph.symbols.models import Definition, ModuleExtract, SourceSpan, SymbolRef
-from changegraph.symbols.resolver import build_index
+from pycartograph.symbols.models import Definition, ModuleExtract, SourceSpan, SymbolRef
+from pycartograph.symbols.resolver import build_index
 
 
 def _span(path: str, line: int, col: int = 0) -> SourceSpan:

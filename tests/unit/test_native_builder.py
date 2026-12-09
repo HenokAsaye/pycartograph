@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from changegraph.graph import native
-from changegraph.graph.builder import _build_graph_native, _build_graph_python
-from changegraph.parsing.python_parser import parse_source
-from changegraph.symbols.models import Resolution, SymbolRef
+from pycartograph.graph import native
+from pycartograph.graph.builder import _build_graph_native, _build_graph_python
+from pycartograph.parsing.python_parser import parse_source
+from pycartograph.symbols.models import Resolution, SymbolRef
 
 pytestmark = pytest.mark.skipif(native.build is None, reason="native builder not compiled")
 

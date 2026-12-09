@@ -1,7 +1,7 @@
 // Scripted browser walkthrough for the newcomer learning path (issue #36).
 //
 // This is the release gate for the "Repository learning platform" milestone:
-// it proves a newcomer can learn CodeGraph *using CodeGraph itself*. It builds
+// it proves a newcomer can learn PyCartograph *using PyCartograph itself*. It builds
 // a graph of this repository, starts the viewer with --root so source is
 // served, drives it in headless Chrome over the DevTools protocol, and walks
 // the nine steps of the checklist in docs/newcomer_walkthrough.md, in order,
@@ -44,9 +44,9 @@ const CHROME =
   );
 
 // The symbols the walkthrough steers towards. They live in this repository, so
-// the check is specific to CodeGraph's own graph by design.
-const BUILDER_MODULE = "changegraph.graph.builder";
-const BUILD_GRAPH = "changegraph.graph.builder.build_graph";
+// the check is specific to PyCartograph's own graph by design.
+const BUILDER_MODULE = "pycartograph.graph.builder";
+const BUILD_GRAPH = "pycartograph.graph.builder.build_graph";
 
 const work = mkdtempSync(join(tmpdir(), "cg-walk-"));
 const graphPath = join(work, "graph.json");
@@ -87,15 +87,15 @@ async function main() {
 
   const built = spawnSync(
     PYTHON,
-    ["-m", "changegraph.cli", "graph", "--root", ".", "--output", graphPath],
+    ["-m", "pycartograph.cli", "graph", "--root", ".", "--output", graphPath],
     { stdio: "inherit" },
   );
   if (built.status !== 0 || !existsSync(graphPath)) {
-    console.error("Could not build the graph. Is the changegraph package installed?");
+    console.error("Could not build the graph. Is the pycartograph package installed?");
     process.exit(2);
   }
 
-  run(PYTHON, ["-m", "changegraph.cli", "view", graphPath, "--root", ".", "--port", VIEW_PORT]);
+  run(PYTHON, ["-m", "pycartograph.cli", "view", graphPath, "--root", ".", "--port", VIEW_PORT]);
   run(CHROME, [
     "--headless=new",
     "--disable-gpu",

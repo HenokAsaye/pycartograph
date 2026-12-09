@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from changegraph.integrations import GitError
-from changegraph.integrations.git import (
+from pycartograph.integrations import GitError
+from pycartograph.integrations.git import (
     _next_page,
     _token_for,
     acquire,
@@ -19,9 +19,9 @@ from changegraph.integrations.git import (
     list_authored_pull_requests,
     resolve_comparison,
 )
-from changegraph.integrations.models import GitAuthError
-from changegraph.project import Project
-from changegraph.settings import load_token, save_token, token_path
+from pycartograph.integrations.models import GitAuthError
+from pycartograph.project import Project
+from pycartograph.settings import load_token, save_token, token_path
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -170,7 +170,7 @@ def test_comparing_runs_no_repository_hooks(tmp_path: Path) -> None:
 
 def test_a_saved_token_is_private(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.delenv("CODEGRAPH_GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("PYCARTOGRAPH_GITHUB_TOKEN", raising=False)
 
     path = save_token("secret")
     assert path == token_path()

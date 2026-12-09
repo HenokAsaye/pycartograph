@@ -1,8 +1,8 @@
 """resolve() runs the finished steps and leaves the records for the graph builder."""
 
-from changegraph.graph import build_graph
-from changegraph.parsing import parse_source
-from changegraph.symbols.resolver import resolve
+from pycartograph.graph import build_graph
+from pycartograph.parsing import parse_source
+from pycartograph.symbols.resolver import resolve
 
 
 def test_two_files_draw_contains_imports_and_calls() -> None:

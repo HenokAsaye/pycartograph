@@ -9,7 +9,7 @@ or CI (CI has no browser); run them by hand when changing the viewer.
 node tests/browser/check_journeys.mjs
 ```
 
-It builds a graph of this repository, starts `changegraph view` with `--root .`,
+It builds a graph of this repository, starts `pycartograph view` with `--root .`,
 drives the page in headless Chrome over the DevTools protocol, and verifies:
 
 - the **Application startup** journey begins at an entry point and walks at
@@ -20,7 +20,7 @@ drives the page in headless Chrome over the DevTools protocol, and verifies:
 - the **Who depends on this** journey shows only incoming relations;
 - no console errors occur.
 
-Requirements: the `changegraph` package installed in the active environment and
+Requirements: the `pycartograph` package installed in the active environment and
 a Chrome/Chromium binary. Overrides: `PYTHON`, `CHROME`, `VIEW_PORT`, `CDP_PORT`.
 Exit code `0` means every check passed.
 
@@ -76,7 +76,7 @@ node tests/browser/check_newcomer_walkthrough.mjs
 
 The release gate for the "Repository learning platform" milestone. It walks the
 nine steps of [docs/newcomer_walkthrough.md](../../docs/newcomer_walkthrough.md),
-in order, on CodeGraph's own graph, failing with the specific step name if any
+in order, on PyCartograph's own graph, failing with the specific step name if any
 link breaks:
 
 - the overview shows modules, not every symbol;
@@ -98,7 +98,7 @@ node tests/browser/check_keyboard_a11y.mjs
 ```
 
 It proves the viewer is usable without a mouse and never carries status by
-colour alone. On CodeGraph's own graph it verifies:
+colour alone. On PyCartograph's own graph it verifies:
 
 - the search box is an ARIA combobox whose `aria-expanded` tracks the results
   list, whose options carry `role="option"`, and whose keyboard cursor moves

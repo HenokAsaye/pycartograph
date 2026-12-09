@@ -1,7 +1,7 @@
 """Attribute calls are resolved from hand-written extracts and parsed files."""
 
-from changegraph.parsing import parse_source
-from changegraph.symbols.models import (
+from pycartograph.parsing import parse_source
+from pycartograph.symbols.models import (
     CallRef,
     Definition,
     ImportRef,
@@ -11,7 +11,7 @@ from changegraph.symbols.models import (
     SourceSpan,
     SymbolRef,
 )
-from changegraph.symbols.resolver import resolve_attribute_calls
+from pycartograph.symbols.resolver import resolve_attribute_calls
 
 
 def _span(path: str, line: int, end_line: int | None = None, end_col: int = 1) -> SourceSpan:

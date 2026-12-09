@@ -11,9 +11,9 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from changegraph.cli import app
-from changegraph.integrations.git import github_owner_repo, list_authored_pull_requests
-from changegraph.project import Project
+from pycartograph.cli import app
+from pycartograph.integrations.git import github_owner_repo, list_authored_pull_requests
+from pycartograph.project import Project
 
 runner = CliRunner()
 
@@ -40,17 +40,17 @@ def _response(payload: object, link: str = ""):
 
 
 def test_a_github_link_names_the_owner_and_repository() -> None:
-    assert github_owner_repo("https://github.com/HenokAsaye/CodeGraph/pull/18") == (
+    assert github_owner_repo("https://github.com/HenokAsaye/pycartograph/pull/18") == (
         "HenokAsaye",
-        "CodeGraph",
+        "pycartograph",
     )
-    assert github_owner_repo("git@github.com:HenokAsaye/CodeGraph.git") == (
+    assert github_owner_repo("git@github.com:HenokAsaye/pycartograph.git") == (
         "HenokAsaye",
-        "CodeGraph",
+        "pycartograph",
     )
-    assert github_owner_repo("https://api.github.com/repos/HenokAsaye/CodeGraph") == (
+    assert github_owner_repo("https://api.github.com/repos/HenokAsaye/pycartograph") == (
         "HenokAsaye",
-        "CodeGraph",
+        "pycartograph",
     )
 
 
@@ -77,10 +77,10 @@ def test_authored_pull_requests_come_from_the_saved_name(
                     {
                         "number": 18,
                         "title": "Measure impact",
-                        "html_url": "https://github.com/HenokAsaye/CodeGraph/pull/18",
+                        "html_url": "https://github.com/HenokAsaye/pycartograph/pull/18",
                         "state": "open",
                         "user": {"login": "HenokAsaye"},
-                        "repository_url": "https://api.github.com/repos/HenokAsaye/CodeGraph",
+                        "repository_url": "https://api.github.com/repos/HenokAsaye/pycartograph",
                     }
                 ]
             }
@@ -92,7 +92,7 @@ def test_authored_pull_requests_come_from_the_saved_name(
     assert len(seen) == 2
     assert "author%3AHenokAsaye" in seen[0]
     assert found[0].number == 18
-    assert found[0].repository == "HenokAsaye/CodeGraph"
+    assert found[0].repository == "HenokAsaye/pycartograph"
     assert found[0].author == "HenokAsaye"
 
 
@@ -115,10 +115,10 @@ def test_pulls_prints_the_saved_users_requests(
                     {
                         "number": 18,
                         "title": "Measure impact",
-                        "html_url": "https://github.com/HenokAsaye/CodeGraph/pull/18",
+                        "html_url": "https://github.com/HenokAsaye/pycartograph/pull/18",
                         "state": "open",
                         "user": {"login": "HenokAsaye"},
-                        "repository_url": "https://api.github.com/repos/HenokAsaye/CodeGraph",
+                        "repository_url": "https://api.github.com/repos/HenokAsaye/pycartograph",
                     }
                 ]
             }
@@ -128,7 +128,7 @@ def test_pulls_prints_the_saved_users_requests(
     result = runner.invoke(app, ["pulls"])
 
     assert result.exit_code == 0, result.stdout + result.stderr
-    assert "HenokAsaye/CodeGraph" in result.stdout
+    assert "HenokAsaye/pycartograph" in result.stdout
     assert "Measure impact" in result.stdout
     assert "18" in result.stdout
 

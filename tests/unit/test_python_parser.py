@@ -2,10 +2,10 @@
 
 from pathlib import Path
 
-from changegraph.parsing import parse_source
-from changegraph.parsing.python_parser import module_name_from_path
-from changegraph.repository.models import ScanOptions
-from changegraph.repository.scanner import scan
+from pycartograph.parsing import parse_source
+from pycartograph.parsing.python_parser import module_name_from_path
+from pycartograph.repository.models import ScanOptions
+from pycartograph.repository.scanner import scan
 
 
 def _names(extract, kind: str) -> list[str]:
@@ -355,7 +355,7 @@ def test_deeply_nested_source_is_reported_instead_of_raising(monkeypatch) -> Non
     assert extract.definitions == ()
     assert extract.errors[0].message == "too many nested parentheses"
 
-    from changegraph.parsing import python_parser
+    from pycartograph.parsing import python_parser
 
     def _too_deep(self, node) -> None:
         raise RecursionError
@@ -466,7 +466,7 @@ def test_a_dunder_main_file_is_an_entry_module() -> None:
 
 
 def test_the_module_contains_a_last_line_with_non_ascii_text() -> None:
-    from changegraph.graph.builder import build_graph
+    from pycartograph.graph.builder import build_graph
 
     text = "def f():\n    return 'à' == 'é'\n"
     extract = parse_source("mod.py", text)

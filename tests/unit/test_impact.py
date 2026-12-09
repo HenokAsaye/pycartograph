@@ -2,8 +2,8 @@
 
 import pytest
 
-from changegraph.analysis import ImpactError, impact
-from changegraph.graph.models import Edge, Evidence, Node, ProgramGraph
+from pycartograph.analysis import ImpactError, impact
+from pycartograph.graph.models import Edge, Evidence, Node, ProgramGraph
 
 
 def _node(node_id: str, kind: str = "function") -> Node:
