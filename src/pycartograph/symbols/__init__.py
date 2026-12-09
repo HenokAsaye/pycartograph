@@ -1,6 +1,6 @@
 """Symbols: parse-result models and cross-file reference resolution."""
 
-from changegraph.symbols.resolver import (
+from pycartograph.symbols.resolver import (
     ImportBinding,
     ImportBindings,
     SymbolIndex,

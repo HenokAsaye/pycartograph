@@ -1,6 +1,6 @@
 """Analysis: dependency and change-impact queries over a built graph."""
 
-from changegraph.analysis.impact import Impact, ImpactError, ImpactHop, ImpactReport, impact
+from pycartograph.analysis.impact import Impact, ImpactError, ImpactHop, ImpactReport, impact
 
 __all__ = [
     "Impact",

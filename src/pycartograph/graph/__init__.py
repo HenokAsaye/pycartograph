@@ -1,7 +1,7 @@
 """Program graph: typed nodes, evidenced edges, construction, and serialization."""
 
-from changegraph.graph.builder import build_graph
-from changegraph.graph.models import (
+from pycartograph.graph.builder import build_graph
+from pycartograph.graph.models import (
     Edge,
     EdgeKind,
     Evidence,
@@ -12,7 +12,7 @@ from changegraph.graph.models import (
     ProgramGraph,
     ResolutionState,
 )
-from changegraph.graph.serialization import from_json, to_json
+from pycartograph.graph.serialization import from_json, to_json
 
 __all__ = [
     "Edge",

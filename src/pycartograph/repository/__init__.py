@@ -4,7 +4,7 @@ Python is the only language profile today. The scanner selects files through
 that profile, so another language can be added without rewriting the walk.
 """
 
-from changegraph.repository.constants import (
+from pycartograph.repository.constants import (
     DEFAULT_MAX_BYTES,
     PYTHON_EXCLUDED_DIR_NAMES,
     PYTHON_ROOT_MARKERS,
@@ -12,7 +12,7 @@ from changegraph.repository.constants import (
     UNIVERSAL_EXCLUDED_DIR_NAMES,
     UNIVERSAL_ROOT_MARKERS,
 )
-from changegraph.repository.models import (
+from pycartograph.repository.models import (
     LanguageProfile,
     ScanError,
     ScanOptions,
@@ -21,8 +21,8 @@ from changegraph.repository.models import (
     SourceDirectory,
     SourceFile,
 )
-from changegraph.repository.python import PYTHON
-from changegraph.repository.scanner import find_root, scan
+from pycartograph.repository.python import PYTHON
+from pycartograph.repository.scanner import find_root, scan
 
 __all__ = [
     "DEFAULT_MAX_BYTES",
