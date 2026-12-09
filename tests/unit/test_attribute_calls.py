@@ -98,6 +98,27 @@ def test_an_imported_module_attribute_points_at_the_module_definition() -> None:
     assert resolution.targets == (_ref(token),)
 
 
+def test_a_member_called_on_an_imported_class_resolves_across_modules() -> None:
+    lib = parse_source(
+        "src/pkg/lib.py",
+        "class Tool:\n    @staticmethod\n    def run():\n        pass\n",
+        "pkg.lib",
+    )
+    app = parse_source(
+        "src/pkg/app.py",
+        "from pkg.lib import Tool\n\n\ndef go():\n    Tool.run()\n",
+        "pkg.app",
+    )
+
+    resolution = next(r for r in resolve_attribute_calls([lib, app]) if r.detail == "Tool.run")
+
+    assert resolution.state == "resolved"
+    assert resolution.method == "imported-name"
+    assert [ref.qualified_name for ref in resolution.targets] == ["pkg.lib.Tool.run"]
+    # The call crosses a module boundary: caller is pkg.app, target is pkg.lib.
+    assert resolution.owner.qualified_name == "pkg.app.go"
+
+
 def test_two_definitions_on_the_imported_module_are_a_candidate() -> None:
     first = _function("validate_token", "src.auth.validate_token", "src/auth.py", 1, "src.auth", 2)
     second = _function("validate_token", "src.auth.validate_token", "src/auth.py", 4, "src.auth", 5)
