@@ -2,8 +2,8 @@
 
 Run ``python build_native.py`` with a C++ compiler and pybind11 available.
 The resulting extension lands beside builder.py. The pure Python builder is the
-default; set ``CODEGRAPH_NATIVE_BUILDER=1`` to opt into this one once built.
-This step is never required to use CodeGraph.
+default; set ``PYCARTOGRAPH_NATIVE_BUILDER=1`` to opt into this one once built.
+This step is never required to use PyCartograph.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import sysconfig
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SOURCE = HERE / "src" / "changegraph" / "graph" / "_builder.cpp"
+SOURCE = HERE / "src" / "pycartograph" / "graph" / "_builder.cpp"
 
 
 def main() -> int:
