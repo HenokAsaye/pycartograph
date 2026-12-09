@@ -65,16 +65,16 @@ async function main() {
   }
 
   // 1. Build a graph of this repository.
-  const built = spawnSync(PYTHON, ["-m", "changegraph.cli", "graph", "--root", ".", "--output", graphPath], {
+  const built = spawnSync(PYTHON, ["-m", "pycartograph.cli", "graph", "--root", ".", "--output", graphPath], {
     stdio: "inherit",
   });
   if (built.status !== 0 || !existsSync(graphPath)) {
-    console.error("Could not build the graph. Is the changegraph package installed?");
+    console.error("Could not build the graph. Is the pycartograph package installed?");
     process.exit(2);
   }
 
   // 2. Start the viewer and headless Chrome.
-  run(PYTHON, ["-m", "changegraph.cli", "view", graphPath, "--root", ".", "--port", VIEW_PORT]);
+  run(PYTHON, ["-m", "pycartograph.cli", "view", graphPath, "--root", ".", "--port", VIEW_PORT]);
   run(CHROME, [
     "--headless=new",
     "--disable-gpu",
