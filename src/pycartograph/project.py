@@ -5,11 +5,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from changegraph.analysis.impact import ImpactError, ImpactHop, ImpactReport, impact
-from changegraph.graph.builder import build_graph
-from changegraph.graph.models import Edge, ProgramGraph
-from changegraph.graph.serialization import to_json
-from changegraph.integrations.git import (
+from pycartograph.analysis.impact import ImpactError, ImpactHop, ImpactReport, impact
+from pycartograph.graph.builder import build_graph
+from pycartograph.graph.models import Edge, ProgramGraph
+from pycartograph.graph.serialization import to_json
+from pycartograph.integrations.git import (
     acquire,
     changed_symbol_ids,
     checkout_directory,
@@ -22,11 +22,11 @@ from changegraph.integrations.git import (
     resolve_comparison,
     revision_worktree,
 )
-from changegraph.integrations.models import GitAuthError, GitError, RemotePullRequest
-from changegraph.parsing.python_parser import absolute_imports, import_module_names, parse_source
-from changegraph.repository.models import ScanOptions, ScanRootError
-from changegraph.repository.scanner import find_root, scan
-from changegraph.symbols.resolver import resolve
+from pycartograph.integrations.models import GitAuthError, GitError, RemotePullRequest
+from pycartograph.parsing.python_parser import absolute_imports, import_module_names, parse_source
+from pycartograph.repository.models import ScanOptions, ScanRootError
+from pycartograph.repository.scanner import find_root, scan
+from pycartograph.symbols.resolver import resolve
 
 Progress = Callable[[str], None]
 """Receives a short sentence each time a long task starts a new stage."""
