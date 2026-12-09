@@ -41,10 +41,10 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/HenokAsaye/CodeGraph"
-Repository = "https://github.com/HenokAsaye/CodeGraph"
-Issues = "https://github.com/HenokAsaye/CodeGraph/issues"
-Changelog = "https://github.com/HenokAsaye/CodeGraph/releases"
+Homepage = "https://github.com/HenokAsaye/pycartograph"
+Repository = "https://github.com/HenokAsaye/pycartograph"
+Issues = "https://github.com/HenokAsaye/pycartograph/issues"
+Changelog = "https://github.com/HenokAsaye/pycartograph/releases"
 
 [project.scripts]
 pycartograph = "pycartograph.cli:main"
