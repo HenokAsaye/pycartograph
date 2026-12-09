@@ -12,6 +12,8 @@ from pycartograph.integrations.git import (
     _as_branch_name,
     _candidate_urls,
     _git_env,
+    _quiet_git,
+    _run,
     acquire,
     checkout_directory,
     normalize_repository_url,
@@ -269,3 +271,32 @@ def test_a_missing_revision_is_an_error(tmp_path: Path) -> None:
 
     with pytest.raises(GitError):
         compare(repo, "no-such-revision", "HEAD")
+
+
+@pytest.mark.parametrize("failure", [FileNotFoundError, PermissionError])
+def test_a_missing_git_executable_is_a_friendly_error(tmp_path: Path, monkeypatch, failure) -> None:
+    def _unrunnable(*args: object, **kwargs: object) -> None:
+        raise failure("git")
+
+    monkeypatch.setattr(subprocess, "run", _unrunnable)
+
+    with pytest.raises(GitError, match="Git is required"):
+        compare(tmp_path, "HEAD~1", "HEAD")
+
+
+@pytest.mark.parametrize("failure", [FileNotFoundError, PermissionError])
+def test_a_missing_git_executable_does_not_crash_quiet_cleanup(monkeypatch, failure) -> None:
+    def _unrunnable(*args: object, **kwargs: object) -> None:
+        raise failure("git")
+
+    monkeypatch.setattr(subprocess, "run", _unrunnable)
+
+    _quiet_git(["git", "worktree", "prune"])
+
+
+def test_run_passes_through_a_normal_git_failure(tmp_path: Path) -> None:
+    completed = _run(
+        ["git", "-C", str(tmp_path), "rev-parse", "no-such-revision"], env=_git_env(None)
+    )
+
+    assert completed.returncode != 0
