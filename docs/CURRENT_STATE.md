@@ -1,4 +1,4 @@
-# CodeGraph — Current State
+# PyCartograph — Current State
 
 > A developer's map of what exists today, where each piece lives, and how the
 > parts fit together. Written as a reference to read before changing anything.
@@ -6,19 +6,19 @@
 > [docs/architecture.md](architecture.md); for what the analysis deliberately
 > does *not* resolve, see [docs/limitations.md](limitations.md).
 
-**Package name on disk:** `changegraph` · **CLI command:** `codegraph` ·
+**Package name on disk:** `pycartograph` · **CLI command:** `pycartograph` ·
 **Python:** `>=3.11` · **Runtime deps:** `typer`, `textual` (core pipeline uses
 the standard library only) · **Tests:** 150 unit tests, all passing.
 
-> ⚠️ Naming note: the distribution/import package is `changegraph`, the CLI and
-> branding are `codegraph`, and the repo is `CodeGraph`. This is tracked as a
+> ⚠️ Naming note: the distribution/import package is `pycartograph`, the CLI and
+> branding are `pycartograph`, and the repo is `PyCartograph`. This is tracked as a
 > pre-publish decision in the issue tracker.
 
 ---
 
-## 1. What CodeGraph does
+## 1. What PyCartograph does
 
-CodeGraph reads a Python repository and builds a **typed program graph**
+PyCartograph reads a Python repository and builds a **typed program graph**
 (modules, classes, functions, methods and the `CONTAINS` / `IMPORTS` / `CALLS` /
 `INHERITS` relationships between them). It then answers one main question: given
 a change between two Git revisions, **which symbols can that change reach?**
@@ -41,19 +41,19 @@ Three properties hold throughout and are worth keeping in mind before editing:
 
 | Area | Status | Where |
 |---|---|---|
-| Repository scanner (root discovery, pruning, size/encoding guards, symlink safety) | ✅ Implemented | [repository/](../src/changegraph/repository/) |
-| Python parser (defs, imports, calls, bases, decorators, spans) | ✅ Implemented | [parsing/python_parser.py](../src/changegraph/parsing/python_parser.py) |
-| Symbol index + resolver (imports, name calls, attribute/method calls, class bases) | ✅ Implemented | [symbols/resolver.py](../src/changegraph/symbols/resolver.py) |
-| Graph model + builder + JSON (de)serialization (v1) | ✅ Implemented | [graph/](../src/changegraph/graph/) |
-| Change-impact analysis (direct / transitive / uncertain) | ✅ Implemented | [analysis/impact.py](../src/changegraph/analysis/impact.py) |
-| Git integration (clone/cache, diff, worktrees, PRs, token auth) | ✅ Implemented | [integrations/git.py](../src/changegraph/integrations/git.py) |
-| `Project` public facade | ✅ Implemented | [project.py](../src/changegraph/project.py) |
-| CLI (`config`, `pulls`, `graph`, `view`, `impact`, guided session) | ✅ Implemented | [cli.py](../src/changegraph/cli.py) |
-| Terminal UI (Textual) | ✅ Implemented | [tui.py](../src/changegraph/tui.py) |
-| Local web viewer (canvas, no dependencies) | ✅ Implemented | [view/](../src/changegraph/view/) |
-| Local credential storage (name/email/token) | ✅ Implemented | [settings.py](../src/changegraph/settings.py) |
+| Repository scanner (root discovery, pruning, size/encoding guards, symlink safety) | ✅ Implemented | [repository/](../src/pycartograph/repository/) |
+| Python parser (defs, imports, calls, bases, decorators, spans) | ✅ Implemented | [parsing/python_parser.py](../src/pycartograph/parsing/python_parser.py) |
+| Symbol index + resolver (imports, name calls, attribute/method calls, class bases) | ✅ Implemented | [symbols/resolver.py](../src/pycartograph/symbols/resolver.py) |
+| Graph model + builder + JSON (de)serialization (v1) | ✅ Implemented | [graph/](../src/pycartograph/graph/) |
+| Change-impact analysis (direct / transitive / uncertain) | ✅ Implemented | [analysis/impact.py](../src/pycartograph/analysis/impact.py) |
+| Git integration (clone/cache, diff, worktrees, PRs, token auth) | ✅ Implemented | [integrations/git.py](../src/pycartograph/integrations/git.py) |
+| `Project` public facade | ✅ Implemented | [project.py](../src/pycartograph/project.py) |
+| CLI (`config`, `pulls`, `graph`, `view`, `impact`, guided session) | ✅ Implemented | [cli.py](../src/pycartograph/cli.py) |
+| Terminal UI (Textual) | ✅ Implemented | [tui.py](../src/pycartograph/tui.py) |
+| Local web viewer (canvas, no dependencies) | ✅ Implemented | [view/](../src/pycartograph/view/) |
+| Local credential storage (name/email/token) | ✅ Implemented | [settings.py](../src/pycartograph/settings.py) |
 | Packaging for PyPI (license, metadata, release flow, `py.typed`, public API) | 🚧 Incomplete | tracked in issues #41–#55 |
-| Languages other than Python | ❌ Not implemented (profile hook exists) | [repository/python.py](../src/changegraph/repository/python.py) |
+| Languages other than Python | ❌ Not implemented (profile hook exists) | [repository/python.py](../src/pycartograph/repository/python.py) |
 
 ---
 
@@ -79,17 +79,17 @@ the core imports `project` or `cli`.
 
 ### A concrete walkthrough
 
-Running `codegraph impact HEAD~1 HEAD` does this (orchestrated by
-`Project.compare` in [project.py](../src/changegraph/project.py)):
+Running `pycartograph impact HEAD~1 HEAD` does this (orchestrated by
+`Project.compare` in [project.py](../src/pycartograph/project.py)):
 
 1. **Diff** `HEAD~1..HEAD` → `FileChange` records with new-side line ranges
-   (`compare` → `_parse_diff` in [integrations/git.py](../src/changegraph/integrations/git.py)).
+   (`compare` → `_parse_diff` in [integrations/git.py](../src/pycartograph/integrations/git.py)).
 2. **Check out** `HEAD` into a throwaway worktree (hooks disabled) and build the
    graph of *that* revision (`revision_worktree` + `_load`).
 3. **Map lines → symbols**: every node whose span overlaps a changed line range
    becomes a "changed id" (`changed_symbol_ids` → `_node_changed`).
 4. **Walk impact** backward over `CALLS`/`IMPORTS`/`INHERITS` edges
-   (`impact` in [analysis/impact.py](../src/changegraph/analysis/impact.py)).
+   (`impact` in [analysis/impact.py](../src/pycartograph/analysis/impact.py)).
 5. **Render** as a Rich table/panels (CLI), JSON (`--json`), and/or an impact
    graph JSON for the viewer (`reports.py` + `Project.impact_graph_json`).
 
@@ -97,15 +97,15 @@ Running `codegraph impact HEAD~1 HEAD` does this (orchestrated by
 
 ## 4. Module-by-module map
 
-Paths are under [src/changegraph/](../src/changegraph/).
+Paths are under [src/pycartograph/](../src/pycartograph/).
 
 ### 4.1 `repository/` — find the files to read
 | File | Responsibility | Key names |
 |---|---|---|
-| [scanner.py](../src/changegraph/repository/scanner.py) | Root discovery + directory walk | `find_root`, `scan`, `_collect`, `_prune_directory`, `_consider_file` |
-| [models.py](../src/changegraph/repository/models.py) | Scan records | `LanguageProfile`, `ScanOptions`, `ScanResult`, `SourceFile`, `SourceDirectory`, `ScanError` |
-| [constants.py](../src/changegraph/repository/constants.py) | Size limit, excluded dirs, root markers, Python suffixes | `DEFAULT_MAX_BYTES` (1 MiB), `UNIVERSAL_*`, `PYTHON_*` |
-| [python.py](../src/changegraph/repository/python.py) | The one shipped `LanguageProfile` | `PYTHON` |
+| [scanner.py](../src/pycartograph/repository/scanner.py) | Root discovery + directory walk | `find_root`, `scan`, `_collect`, `_prune_directory`, `_consider_file` |
+| [models.py](../src/pycartograph/repository/models.py) | Scan records | `LanguageProfile`, `ScanOptions`, `ScanResult`, `SourceFile`, `SourceDirectory`, `ScanError` |
+| [constants.py](../src/pycartograph/repository/constants.py) | Size limit, excluded dirs, root markers, Python suffixes | `DEFAULT_MAX_BYTES` (1 MiB), `UNIVERSAL_*`, `PYTHON_*` |
+| [python.py](../src/pycartograph/repository/python.py) | The one shipped `LanguageProfile` | `PYTHON` |
 
 Notes: `find_root` walks upward to the nearest `pyproject.toml`/`setup.py`/
 `setup.cfg`/VCS dir. The walk prunes `.venv`, caches, `node_modules`, build
@@ -117,7 +117,7 @@ single generic walker — adding a language means a new profile, not a new walke
 ### 4.2 `parsing/` — one file → one extract
 | File | Responsibility | Key names |
 |---|---|---|
-| [python_parser.py](../src/changegraph/parsing/python_parser.py) | AST → `ModuleExtract` | `parse_source`, `module_name_from_path`, `_Extractor`, `_callee` |
+| [python_parser.py](../src/pycartograph/parsing/python_parser.py) | AST → `ModuleExtract` | `parse_source`, `module_name_from_path`, `_Extractor`, `_callee` |
 
 The `_Extractor` is an **explicit-stack** AST walk (not recursion) so pathologically
 nested files raise `RecursionError` in controlled spots and are reported as a
@@ -132,8 +132,8 @@ is the resolver's job.
 ### 4.3 `symbols/` — parser models + cross-file resolution
 | File | Responsibility | Key names |
 |---|---|---|
-| [models.py](../src/changegraph/symbols/models.py) | Shared records | `Definition`, `ImportRef`, `CallRef`, `ModuleExtract`, `Resolution`, `SymbolRef`, `SourceSpan`, `ParseError` |
-| [resolver.py](../src/changegraph/symbols/resolver.py) | Turn references into `Resolution` records | `resolve` (entry point), `build_index`, `bind_imports`, `resolve_name_calls`, `resolve_attribute_calls`, `resolve_bases` |
+| [models.py](../src/pycartograph/symbols/models.py) | Shared records | `Definition`, `ImportRef`, `CallRef`, `ModuleExtract`, `Resolution`, `SymbolRef`, `SourceSpan`, `ParseError` |
+| [resolver.py](../src/pycartograph/symbols/resolver.py) | Turn references into `Resolution` records | `resolve` (entry point), `build_index`, `bind_imports`, `resolve_name_calls`, `resolve_attribute_calls`, `resolve_bases` |
 
 `resolve(extracts)` returns `(SymbolIndex, tuple[Resolution, ...])`. Internally it
 runs, in order: import binding → bare-name calls → class bases → attribute/method
@@ -147,9 +147,9 @@ in-repo symbols are ever targets; calls to `len`/`print` are tagged
 ### 4.4 `graph/` — the typed program graph
 | File | Responsibility | Key names |
 |---|---|---|
-| [models.py](../src/changegraph/graph/models.py) | Nodes, edges, evidence, invariants | `ProgramGraph`, `Node`, `Edge`, `Evidence`, `GraphStats`, `GraphError` |
-| [builder.py](../src/changegraph/graph/builder.py) | Extracts + resolutions → graph | `build_graph`, `_make_node`, `_contains_edge`, `_resolution_edge` |
-| [serialization.py](../src/changegraph/graph/serialization.py) | JSON v1 out/in | `to_json`, `from_json`, `GRAPH_VERSION = 1` |
+| [models.py](../src/pycartograph/graph/models.py) | Nodes, edges, evidence, invariants | `ProgramGraph`, `Node`, `Edge`, `Evidence`, `GraphStats`, `GraphError` |
+| [builder.py](../src/pycartograph/graph/builder.py) | Extracts + resolutions → graph | `build_graph`, `_make_node`, `_contains_edge`, `_resolution_edge` |
+| [serialization.py](../src/pycartograph/graph/serialization.py) | JSON v1 out/in | `to_json`, `from_json`, `GRAPH_VERSION = 1` |
 
 `ProgramGraph.__post_init__` enforces the invariants: unique node ids, known
 node/edge kinds, every edge endpoint exists, and the `state ↔ target/candidates`
@@ -168,7 +168,7 @@ path if still colliding. Edge directions: `CONTAINS` points container → child;
 ### 4.5 `analysis/` — change impact
 | File | Responsibility | Key names |
 |---|---|---|
-| [impact.py](../src/changegraph/analysis/impact.py) | Reachability from changed ids | `impact`, `ImpactReport`, `Impact`, `ImpactHop` |
+| [impact.py](../src/pycartograph/analysis/impact.py) | Reachability from changed ids | `impact`, `ImpactReport`, `Impact`, `ImpactHop` |
 
 `impact(graph, changed_ids)` does a three-phase reverse BFS over dependency
 edges: (1) `_walk_resolved` over `resolved` edges → `direct` (1 hop) /
@@ -180,12 +180,12 @@ optional `kinds` filter and `max_depth`.
 ### 4.6 `integrations/` — Git and GitHub
 | File | Responsibility | Key names |
 |---|---|---|
-| [git.py](../src/changegraph/integrations/git.py) | All `git`/GitHub work | `acquire`, `compare`, `revision_worktree`, `resolve_comparison`, `changed_symbol_ids`, `list_authored_pull_requests`, `list_repository_pull_requests`, `pull_request_identity` |
-| [models.py](../src/changegraph/integrations/models.py) | Git records | `FileChange`, `LineRange`, `RemotePullRequest`, `GitError`, `GitAuthError` |
+| [git.py](../src/pycartograph/integrations/git.py) | All `git`/GitHub work | `acquire`, `compare`, `revision_worktree`, `resolve_comparison`, `changed_symbol_ids`, `list_authored_pull_requests`, `list_repository_pull_requests`, `pull_request_identity` |
+| [models.py](../src/pycartograph/integrations/models.py) | Git records | `FileChange`, `LineRange`, `RemotePullRequest`, `GitError`, `GitAuthError` |
 
 Everything shells out to the `git` executable via `subprocess` (hooks disabled
 with `core.hooksPath=/dev/null`, `GIT_TERMINAL_PROMPT=0`). Remote repos are
-cloned into a cache under `~/.cache/codegraph/repos/` (keyed by a hash so every
+cloned into a cache under `~/.cache/pycartograph/repos/` (keyed by a hash so every
 spelling of a repo shares one folder); a GitHub link tries SSH before HTTPS.
 Token auth is injected through a generated `GIT_ASKPASS` script and offered only
 to `github.com` over HTTPS. The diff is `--unified=0 --find-renames`; renames
@@ -212,11 +212,11 @@ Built with Typer. Commands:
 | Command | What it does |
 |---|---|
 | (no args, interactive) | Launches the guided Textual session (`_session` → `tui.run_session`) |
-| `codegraph config` | Save GitHub username/email on this machine |
-| `codegraph pulls [--repository] [--url/--root]` | List open PRs (yours, or a repo's) |
-| `codegraph graph [-o out] [--root/--url]` | Write the whole repo graph JSON |
-| `codegraph view [graph.json] [--port]` | Serve the local drawing page |
-| `codegraph impact <before> <after> [--json] [-o] [--graph] [--full-graph] [--root/--url]` | Change-impact report; also accepts a PR link in place of `<before>` |
+| `pycartograph config` | Save GitHub username/email on this machine |
+| `pycartograph pulls [--repository] [--url/--root]` | List open PRs (yours, or a repo's) |
+| `pycartograph graph [-o out] [--root/--url]` | Write the whole repo graph JSON |
+| `pycartograph view [graph.json] [--port]` | Serve the local drawing page |
+| `pycartograph impact <before> <after> [--json] [-o] [--graph] [--full-graph] [--root/--url]` | Change-impact report; also accepts a PR link in place of `<before>` |
 
 Token handling (`_with_token`) tries the saved token, and on a GitHub refusal
 prompts once (interactive only) and saves the token only after GitHub accepts
@@ -224,7 +224,7 @@ it. Progress is shown via a Rich status spinner on stderr (`_Activity`).
 There is currently **no `--version` flag** (tracked in #54).
 
 ### 4.9 `tui.py` — terminal UI
-A Textual app (`CodeGraphApp`, ~1200 lines) with a splash, config/token modals,
+A Textual app (`PyCartographApp`, ~1200 lines) with a splash, config/token modals,
 a help screen, a file/symbol tree, data tables, and background workers for
 opening projects, saving graphs, listing PRs, and running impact. "Visualize"
 launches the web viewer. This is the richest surface and the main home of the
@@ -233,7 +233,7 @@ launches the web viewer. This is the richest surface and the main home of the
 ### 4.10 `view/` — local web viewer
 | File | Responsibility |
 |---|---|
-| [server.py](../src/changegraph/view/server.py) | `Viewer`: a `ThreadingHTTPServer` bound to `127.0.0.1` that serves the page and the one graph JSON |
+| [server.py](../src/pycartograph/view/server.py) | `Viewer`: a `ThreadingHTTPServer` bound to `127.0.0.1` that serves the page and the one graph JSON |
 | static/index.html, app.js (~3300 lines), fonts/ | The drawing page: a dependency-free canvas renderer with its own force layout |
 
 The server only serves an allow-listed set of paths (no arbitrary file access).
@@ -253,10 +253,10 @@ a neighborhood depth/direction control, and a detail panel with evidence remain.
 > is tracked in #52.
 
 ### 4.11 `settings.py` — on-machine config
-Stores identity and token under `~/.config/codegraph/` (`$XDG_CONFIG_HOME`
+Stores identity and token under `~/.config/pycartograph/` (`$XDG_CONFIG_HOME`
 honored). Writes are atomic (`write_private`, temp file + `os.replace`) with
 `0o700` dir / `0o600` token permissions; the token is also read from
-`CODEGRAPH_GITHUB_TOKEN`. A damaged config reads as "nothing saved" rather than
+`PYCARTOGRAPH_GITHUB_TOKEN`. A damaged config reads as "nothing saved" rather than
 erroring.
 
 ### 4.12 `reports.py` — JSON + safe writes
@@ -322,12 +322,12 @@ ruff format --check .
 **Packaging (blockers for publishing)**
 - No `LICENSE` file and no license declared (#41).
 - `pyproject.toml` version is `0.0.0`; no authors, classifiers, URLs, keywords (#42).
-- Name mismatch `changegraph` / `codegraph` / `CodeGraph` — and `codegraph` is
+- Name mismatch `pycartograph` / `pycartograph` / `PyCartograph` — and `pycartograph` is
   already taken on PyPI (#43).
 - README is written for contributors and contains an out-of-date "still
   boundaries" claim that would appear on the PyPI page (#44).
 - No `py.typed` marker and `__init__.py` exports no public API, so
-  `import changegraph; changegraph.Project` fails and type hints don't ship (#45).
+  `import pycartograph; pycartograph.Project` fails and type hints don't ship (#45).
 - No `--version` flag (#54).
 
 **Project health / release**
