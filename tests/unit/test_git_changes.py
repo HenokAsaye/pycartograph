@@ -162,11 +162,11 @@ def test_ranges_map_onto_spans_without_running_git() -> None:
 
 
 def test_a_github_shortcut_becomes_an_https_link(tmp_path: Path, monkeypatch) -> None:
-    assert normalize_repository_url("HenokAsaye/CodeGraph") == (
-        "https://github.com/HenokAsaye/CodeGraph"
+    assert normalize_repository_url("HenokAsaye/pycartograph") == (
+        "https://github.com/HenokAsaye/pycartograph"
     )
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-    one = checkout_directory("https://github.com/HenokAsaye/CodeGraph")
+    one = checkout_directory("https://github.com/HenokAsaye/pycartograph")
     other = checkout_directory("https://github.com/other/PyCartograph")
     assert one.parent == tmp_path / "pycartograph" / "repos"
     assert one != other
@@ -194,8 +194,8 @@ def test_one_name_is_not_a_comparison(tmp_path: Path) -> None:
 
 
 def test_a_tree_link_is_the_branch_name(tmp_path: Path) -> None:
-    assert _as_branch_name("https://github.com/HenokAsaye/CodeGraph/tree/main") == "main"
-    assert _as_branch_name("https://github.com/HenokAsaye/CodeGraph/tree/class-bases") == (
+    assert _as_branch_name("https://github.com/HenokAsaye/pycartograph/tree/main") == "main"
+    assert _as_branch_name("https://github.com/HenokAsaye/pycartograph/tree/class-bases") == (
         "class-bases"
     )
     repo = _repository(tmp_path)
@@ -207,8 +207,8 @@ def test_a_tree_link_is_the_branch_name(tmp_path: Path) -> None:
 
     before, after = resolve_comparison(
         repo,
-        "https://github.com/HenokAsaye/CodeGraph/tree/main "
-        "https://github.com/HenokAsaye/CodeGraph/tree/class-bases",
+        "https://github.com/HenokAsaye/pycartograph/tree/main "
+        "https://github.com/HenokAsaye/pycartograph/tree/class-bases",
     )
 
     assert before == "main"
@@ -216,21 +216,21 @@ def test_a_tree_link_is_the_branch_name(tmp_path: Path) -> None:
 
 
 def test_a_pull_request_link_is_recognized() -> None:
-    match = _PULL_REQUEST.fullmatch("https://github.com/HenokAsaye/CodeGraph/pull/18")
+    match = _PULL_REQUEST.fullmatch("https://github.com/HenokAsaye/pycartograph/pull/18")
 
     assert match is not None
     assert (match.group("owner"), match.group("repo"), match.group("number")) == (
         "HenokAsaye",
-        "CodeGraph",
+        "pycartograph",
         "18",
     )
     assert _PULL_REQUEST.fullmatch("main impact") is None
 
 
 def test_a_github_link_tries_ssh_before_https() -> None:
-    assert _candidate_urls("HenokAsaye/CodeGraph") == (
-        "git@github.com:HenokAsaye/CodeGraph.git",
-        "https://github.com/HenokAsaye/CodeGraph",
+    assert _candidate_urls("HenokAsaye/pycartograph") == (
+        "git@github.com:HenokAsaye/pycartograph.git",
+        "https://github.com/HenokAsaye/pycartograph",
     )
     assert _candidate_urls("file:///tmp/repo") == ("file:///tmp/repo",)
 
