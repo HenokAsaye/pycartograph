@@ -23,8 +23,8 @@ from textual.widgets import (
     Tree,
 )
 
-from changegraph import history
-from changegraph.project import (
+from pycartograph import history
+from pycartograph.project import (
     Project,
     ProjectAuthError,
     ProjectError,
@@ -32,8 +32,8 @@ from changegraph.project import (
     RevisionReport,
     pull_request_identity,
 )
-from changegraph.reports import summary_json, write_output
-from changegraph.settings import (
+from pycartograph.reports import summary_json, write_output
+from pycartograph.settings import (
     Identity,
     acceptable_email,
     acceptable_name,
@@ -43,7 +43,7 @@ from changegraph.settings import (
     save_token,
     token_path,
 )
-from changegraph.view.server import Viewer
+from pycartograph.view.server import Viewer
 
 _GOLD = "#e6b325"
 _TEAL = "#14635c"
@@ -97,7 +97,7 @@ def paint(art: str) -> Text:
 
 def wordmark_text() -> Text:
     text = Text()
-    for index, letter in enumerate("CodeGraph"):
+    for index, letter in enumerate("PyCartograph"):
         if index:
             text.append(" ")
         text.append(letter, style=f"bold {_PALETTE[index % len(_PALETTE)]}")
@@ -105,7 +105,7 @@ def wordmark_text() -> Text:
 
 
 class SplashScreen(Screen[None]):
-    """Colored CodeGraph title shown when the session starts."""
+    """Colored PyCartograph title shown when the session starts."""
 
     BINDINGS = [
         Binding(key, "stay", show=False, priority=True)
@@ -119,7 +119,7 @@ class SplashScreen(Screen[None]):
     def compose(self) -> ComposeResult:
         with Vertical(id="splash-card"):
             yield Static(paint(_SPLASH_ART), id="banner", markup=False)
-            yield Static("[bold #e6b325]CodeGraph[/bold #e6b325]", id="splash-name")
+            yield Static("[bold #e6b325]PyCartograph[/bold #e6b325]", id="splash-name")
             yield Static(
                 "[#2ec4b6]program graphs[/]    [dim]·[/]    [#7eb6ff]change impact[/]",
                 id="splash-tag",
@@ -232,7 +232,7 @@ class HelpScreen(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
-            yield Label("CodeGraph", id="help-title")
+            yield Label("PyCartograph", id="help-title")
             yield Static(
                 "Paste a repository link in Open, then press Run.\n"
                 "The catalog lists files. Select one to see its symbols.\n"
@@ -266,10 +266,10 @@ class HelpScreen(ModalScreen[None]):
         self.dismiss()
 
 
-class CodeGraphApp(App[None]):
+class PyCartographApp(App[None]):
     """Catalog on the left, workspace above, results below, shortcuts along the bottom."""
 
-    TITLE = "CodeGraph"
+    TITLE = "PyCartograph"
     ENABLE_COMMAND_PALETTE = False
     BINDINGS = [
         Binding("q", "quit", "Quit", key_display="q"),
@@ -841,7 +841,7 @@ class CodeGraphApp(App[None]):
             if kind == "mine":
                 identity = load_identity()
                 if identity is None:
-                    raise ProjectError("Save a GitHub username with codegraph config.")
+                    raise ProjectError("Save a GitHub username with pycartograph config.")
                 found = Project.authored_pull_requests(identity.username, token=chosen)
             elif project is None:
                 raise ProjectError("Open a repository first.")
@@ -1294,4 +1294,4 @@ def welcome_text() -> Text:
 
 
 def run_session() -> None:
-    CodeGraphApp().run()
+    PyCartographApp().run()
