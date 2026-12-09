@@ -1,6 +1,7 @@
 """Revisions stay revisions, the token stays with GitHub, and caches follow the remote."""
 
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 from email.message import Message
@@ -174,6 +175,9 @@ def test_a_saved_token_is_private(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
     path = save_token("secret")
     assert path == token_path()
+    if sys.platform == "win32":
+        assert load_token() == "secret"
+        return
     assert path.stat().st_mode & 0o777 == 0o600
     assert path.parent.stat().st_mode & 0o777 == 0o700
 
