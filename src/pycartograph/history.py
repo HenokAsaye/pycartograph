@@ -1,9 +1,9 @@
 """The repositories this machine has scanned, remembered for next time.
 
-A successful ``codegraph graph`` records where the repository was and where its
+A successful ``pycartograph graph`` records where the repository was and where its
 ``graph.json`` landed, so a later session can re-open the drawing without
-scanning again. The list lives under ``$XDG_DATA_HOME/codegraph`` (default
-``~/.local/share/codegraph``), outside any repository CodeGraph reads.
+scanning again. The list lives under ``$XDG_DATA_HOME/pycartograph`` (default
+``~/.local/share/pycartograph``), outside any repository PyCartograph reads.
 
 This module is best-effort and never the point of a command: reading a missing
 or damaged file yields an empty list, and a failed write is swallowed so it can
@@ -37,7 +37,7 @@ class HistoryEntry:
 def history_path() -> Path:
     configured = os.environ.get("XDG_DATA_HOME")
     home = Path(configured) if configured else Path.home() / ".local" / "share"
-    return home / "codegraph" / "history.json"
+    return home / "pycartograph" / "history.json"
 
 
 def record(root: Path, graph: Path, node_count: int, edge_count: int) -> HistoryEntry | None:
