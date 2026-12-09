@@ -13,8 +13,8 @@ from rich.prompt import Prompt
 from rich.status import Status
 from rich.table import Table
 
-from changegraph.analysis import Impact, ImpactReport
-from changegraph.project import (
+from pycartograph.analysis import Impact, ImpactReport
+from pycartograph.project import (
     ChangedFile,
     Project,
     ProjectAuthError,
@@ -23,8 +23,8 @@ from changegraph.project import (
     RevisionReport,
     pull_request_identity,
 )
-from changegraph.reports import summary_json, write_output
-from changegraph.settings import (
+from pycartograph.reports import summary_json, write_output
+from pycartograph.settings import (
     Identity,
     acceptable_email,
     acceptable_name,
@@ -35,16 +35,16 @@ from changegraph.settings import (
     save_token,
     token_path,
 )
-from changegraph.view.server import Viewer
+from pycartograph.view.server import Viewer
 
 _T = TypeVar("_T")
 
 app = typer.Typer(
-    name="codegraph",
+    name="pycartograph",
     help=(
         "[bold]Read a Python repository and see what a change can reach.[/bold]\n\n"
         "Run it with no command and paste a repository link. "
-        "codegraph view draws a graph JSON file in a local page. "
+        "pycartograph view draws a graph JSON file in a local page. "
         "The GitHub name, email, and token stay on this machine."
     ),
     rich_markup_mode="rich",
@@ -140,7 +140,7 @@ def pulls(
         else:
             identity = load_identity()
             if identity is None:
-                _fail(f"Save a GitHub username with codegraph config. File: {config_path()}")
+                _fail(f"Save a GitHub username with pycartograph config. File: {config_path()}")
             activity.step(f"Asking GitHub for pull requests by {identity.username}")
             found = _with_token(
                 lambda token: Project.authored_pull_requests(identity.username, token=token),
@@ -225,11 +225,11 @@ def view(
     """Open the local page that draws a version 1 graph JSON file."""
 
     if last:
-        from changegraph import history
+        from pycartograph import history
 
         entry = history.most_recent()
         if entry is None:
-            _fail("No scan history yet. Run codegraph graph in a repository first.")
+            _fail("No scan history yet. Run pycartograph graph in a repository first.")
         if not entry.graph.is_file():
             _fail(f"The saved graph for {entry.name} is gone: {entry.graph}. Re-scan it.")
         graph = entry.graph
@@ -257,13 +257,13 @@ def view(
 def history_list() -> None:
     """List the repositories this machine has scanned before."""
 
-    from changegraph import history
+    from pycartograph import history
 
     entries = history.load()
     if not entries:
         console.print(
-            "No scan history yet. Run [bold]codegraph graph[/bold] in a repository, "
-            "then reopen it later with [bold]codegraph view --last[/bold]."
+            "No scan history yet. Run [bold]pycartograph graph[/bold] in a repository, "
+            "then reopen it later with [bold]pycartograph view --last[/bold]."
         )
         return
     table = Table(show_header=True, header_style="bold cyan")
@@ -281,7 +281,7 @@ def history_list() -> None:
             status = "[green]fresh[/green]"
         table.add_row(str(number), entry.name, entry.scanned_at[:10], str(entry.node_count), status)
     console.print(table)
-    console.print("[dim]Reopen the most recent with codegraph view --last.[/dim]")
+    console.print("[dim]Reopen the most recent with pycartograph view --last.[/dim]")
 
 
 @app.command("impact")
@@ -348,7 +348,7 @@ def impact_report(
 
 
 def _session() -> None:
-    from changegraph.tui import run_session
+    from pycartograph.tui import run_session
 
     run_session()
 
@@ -375,7 +375,7 @@ def _write_whole_graph(output: Path, root: Path | None, *, url: str | None) -> N
     )
     console.print(f"Saved to {saved}")
     if url is None:
-        from changegraph import history
+        from pycartograph import history
 
         history.record(project.root, saved, nodes, edges)
 
@@ -469,7 +469,7 @@ def _with_token(action: Callable[[str | None], _T], activity: _Activity) -> _T:
         return action(load_token())
     except ProjectAuthError as exc:
         if not _interactive():
-            _fail(f"{exc}\nSave a token in {token_path()} or set CODEGRAPH_GITHUB_TOKEN.")
+            _fail(f"{exc}\nSave a token in {token_path()} or set PYCARTOGRAPH_GITHUB_TOKEN.")
         with activity.paused():
             token = _ask_token()
         if not token:
@@ -485,7 +485,7 @@ def _with_token(action: Callable[[str | None], _T], activity: _Activity) -> _T:
 
 
 def _show_report(report: RevisionReport, identity: Identity | None) -> None:
-    who = "GitHub name is not saved yet. Run codegraph config."
+    who = "GitHub name is not saved yet. Run pycartograph config."
     if identity is not None:
         who = f"{identity.username} <{identity.email}>"
     note = "The graph is built from the files on disk."
