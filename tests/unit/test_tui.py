@@ -41,9 +41,20 @@ def _repository(tmp_path: Path) -> Path:
 
 
 async def _settle(pilot) -> None:
+    # Wait for the task to finish and for the results panel to be interactive
+    # again. `_end` clears `busy` and the panel's `loading` flag in one
+    # synchronous step, but the panel that holds the Visualize/Graph/Run
+    # buttons only drops its loading overlay — and so only becomes clickable
+    # again — on a later refresh frame. A click issued in the same frame the
+    # flag clears lands on the overlay, not the button, and the handler never
+    # runs. Waiting for `loading` to clear and then pumping extra frames lets
+    # the panel refresh, which makes the subsequent click reliable on a slow
+    # host (e.g. CI) as well as a fast one.
     for _ in range(100):
         await pilot.pause(0.05)
-        if not pilot.app.busy:
+        if not pilot.app.busy and not pilot.app.query_one("#results").loading:
+            await pilot.pause()
+            await pilot.pause()
             return
     raise AssertionError("the task never finished")
 
