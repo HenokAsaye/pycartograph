@@ -1,4 +1,4 @@
-// Native graph builder. A faithful port of changegraph.graph.builder, kept
+// Native graph builder. A faithful port of pycartograph.graph.builder, kept
 // byte-for-byte compatible with the pure-Python path: same node order, same id
 // disambiguation, same tightest-container rule, same error messages. The Python
 // wrapper reassembles dataclasses from the primitive tuples returned here.
@@ -303,7 +303,7 @@ PYBIND11_MODULE(_builder, m) {
         try {
             if (p) std::rethrow_exception(p);
         } catch (const BuildError& e) {
-            py::object models = py::module_::import("changegraph.graph.models");
+            py::object models = py::module_::import("pycartograph.graph.models");
             PyErr_SetString(models.attr("GraphError").ptr(), e.what());
         }
     });
