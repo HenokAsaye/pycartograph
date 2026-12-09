@@ -7,8 +7,8 @@ import os
 import tempfile
 from pathlib import Path
 
-from changegraph.analysis import Impact
-from changegraph.project import RevisionReport
+from pycartograph.analysis import Impact
+from pycartograph.project import RevisionReport
 
 
 def summary_json(report: RevisionReport) -> str:
