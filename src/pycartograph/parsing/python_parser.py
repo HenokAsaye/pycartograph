@@ -4,7 +4,7 @@ import ast
 from collections.abc import Iterable
 from typing import Any
 
-from changegraph.symbols.models import (
+from pycartograph.symbols.models import (
     CallForm,
     CallRef,
     Definition,
