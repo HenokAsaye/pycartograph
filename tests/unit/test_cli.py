@@ -3,6 +3,7 @@
 import ast
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -79,7 +80,8 @@ def test_config_stays_outside_the_repository(
         "github_username": "HenokAsaye",
         "github_email": "henokasaye77@gmail.com",
     }
-    assert saved.stat().st_mode & 0o777 == 0o600
+    if sys.platform != "win32":
+        assert saved.stat().st_mode & 0o777 == 0o600
     assert list(repo.iterdir()) == []
 
     again = runner.invoke(app, ["config"])
