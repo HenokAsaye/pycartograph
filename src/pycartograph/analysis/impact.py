@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from changegraph.graph.models import Edge, EdgeKind, Evidence, ProgramGraph
+from pycartograph.graph.models import Edge, EdgeKind, Evidence, ProgramGraph
 
 ImpactClass = Literal["direct", "transitive", "uncertain"]
 
