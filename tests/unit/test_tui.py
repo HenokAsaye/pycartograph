@@ -141,11 +141,13 @@ def test_impact_asks_for_branches_or_a_pull_request() -> None:
             assert pilot.app.query_one("#branch-form").display is False
             assert pilot.app.query_one("#pull-form").display is False
             await pilot.click("#choose-pull")
+            await pilot.pause()
             assert pilot.app.query_one("#pull-form").display is True
             assert pilot.app.query_one("#branch-form").display is False
             assert pilot.app.query_one("#list-mine")
             assert pilot.app.query_one("#list-repository")
             await pilot.click("#choose-branches")
+            await pilot.pause()
             assert pilot.app.query_one("#branch-form").display is True
             assert pilot.app.query_one("#pull-form").display is False
 
