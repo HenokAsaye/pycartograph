@@ -3,9 +3,9 @@ from __future__ import annotations
 import os
 from collections.abc import Sequence
 
-from changegraph.graph import native
-from changegraph.graph.models import Edge, EdgeKind, Evidence, GraphError, Node, ProgramGraph
-from changegraph.symbols.models import Definition, ModuleExtract, Resolution, SymbolRef
+from pycartograph.graph import native
+from pycartograph.graph.models import Edge, EdgeKind, Evidence, GraphError, Node, ProgramGraph
+from pycartograph.symbols.models import Definition, ModuleExtract, Resolution, SymbolRef
 
 
 def _edge_kind(kind: str) -> EdgeKind:
@@ -27,7 +27,7 @@ def build_graph(
     Resolution edges keep the order they were given. ``CONTAINS`` edges follow
     source order. A syntax-error extract with no definitions adds nothing.
 
-    The pure Python builder is the default. Setting ``CODEGRAPH_NATIVE_BUILDER=1``
+    The pure Python builder is the default. Setting ``PYCARTOGRAPH_NATIVE_BUILDER=1``
     opts into the compiled builder when it was built; it produces the same graph.
     """
 
@@ -37,7 +37,7 @@ def build_graph(
 
 
 def _native_requested() -> bool:
-    return os.environ.get("CODEGRAPH_NATIVE_BUILDER") == "1"
+    return os.environ.get("PYCARTOGRAPH_NATIVE_BUILDER") == "1"
 
 
 def _build_graph_native(
