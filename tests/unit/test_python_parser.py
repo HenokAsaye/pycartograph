@@ -1,6 +1,9 @@
 """Parser tests use source strings. They do not build a graph."""
 
+import sys
 from pathlib import Path
+
+import pytest
 
 from pycartograph.parsing import parse_source
 from pycartograph.parsing.python_parser import module_name_from_path
@@ -253,6 +256,10 @@ def test_form_feed_stays_on_the_same_line_as_the_module() -> None:
     assert module.span.end_col == len("    pass\f")
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 12),
+    reason="PEP 695 generic syntax (def f[T]) only parses on Python 3.12+",
+)
 def test_bare_decorators_annotations_and_type_bounds_are_calls() -> None:
     text = """\
 @deco

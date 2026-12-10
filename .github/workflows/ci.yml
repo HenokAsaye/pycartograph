@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -43,7 +44,28 @@ jobs:
         run: ruff format --check .
 
   test:
-    name: Test
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install development tools
+        run: python -m pip install -e ".[dev]"
+      - name: Pytest
+        run: pytest
+
+  package:
+    name: Package
+    needs: [lint, format, test]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -52,13 +74,20 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
-      - name: Install development tools
-        run: python -m pip install -e ".[dev]"
-      - name: Pytest
-        run: pytest
+      - name: Install packaging tools
+        run: python -m pip install build twine
+      - name: Build the sdist and wheel
+        run: python -m build
+      - name: Check the built distributions
+        run: twine check dist/*
+      - name: Install the built wheel into a clean environment
+        run: |
+          python -m venv /tmp/pycartograph-wheel-check
+          /tmp/pycartograph-wheel-check/bin/pip install dist/*.whl
+          /tmp/pycartograph-wheel-check/bin/pycartograph --help
 
   build:
-    name: Build
+    name: Docker build
     needs: [lint, format, test]
     runs-on: ubuntu-latest
     steps:
