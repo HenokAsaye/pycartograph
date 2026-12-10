@@ -63,6 +63,26 @@ jobs:
       - name: Pytest
         run: pytest
 
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install development tools
+        run: python -m pip install -e ".[dev]"
+      - name: Pytest with coverage
+        run: pytest --cov=pycartograph --cov-report=term-missing --cov-report=xml --cov-fail-under=75
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+
   package:
     name: Package
     needs: [lint, format, test]
@@ -87,6 +107,21 @@ jobs:
           python -m venv /tmp/pycartograph-wheel-check
           /tmp/pycartograph-wheel-check/bin/pip install dist/*.whl
           /tmp/pycartograph-wheel-check/bin/pycartograph --help
+      - name: Smoke test the installed wheel against a real repository
+        run: |
+          mkdir -p /tmp/pycartograph-smoke-repo/pkg
+          printf 'def helper():\n    return 1\n' > /tmp/pycartograph-smoke-repo/pkg/a.py
+          git -C /tmp/pycartograph-smoke-repo init --quiet
+          git -C /tmp/pycartograph-smoke-repo add -A
+          git -C /tmp/pycartograph-smoke-repo -c user.email=ci@example.com -c user.name=CI commit --quiet -m start
+          /tmp/pycartograph-wheel-check/bin/pycartograph graph --root /tmp/pycartograph-smoke-repo --output /tmp/graph.json
+          python -c "import json; data = json.load(open('/tmp/graph.json')); assert any(n['id'].endswith('helper') for n in data['nodes']), 'missing expected node'"
+      - name: Confirm the viewer's static assets are packaged
+        run: |
+          SITE_PACKAGES=$(/tmp/pycartograph-wheel-check/bin/python -c "import pycartograph, os; print(os.path.dirname(pycartograph.__file__))")
+          test -f "$SITE_PACKAGES/view/static/index.html"
+          test -f "$SITE_PACKAGES/view/static/app.js"
+          test -f "$SITE_PACKAGES/view/static/fonts/familjen-grotesk-400.woff2"
 
   build:
     name: Docker build
