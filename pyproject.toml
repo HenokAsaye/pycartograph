@@ -44,7 +44,7 @@ dependencies = [
 Homepage = "https://github.com/HenokAsaye/pycartograph"
 Repository = "https://github.com/HenokAsaye/pycartograph"
 Issues = "https://github.com/HenokAsaye/pycartograph/issues"
-Changelog = "https://github.com/HenokAsaye/pycartograph/releases"
+Changelog = "https://github.com/HenokAsaye/pycartograph/blob/main/CHANGELOG.md"
 
 [project.scripts]
 pycartograph = "pycartograph.cli:main"
