@@ -9,7 +9,7 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from pycartograph.cli import app
-from pycartograph.view.server import Viewer, safe_source
+from pycartograph.view.server import Viewer, safe_source, static_bytes
 
 runner = CliRunner()
 
@@ -35,6 +35,18 @@ def test_the_viewer_does_not_import_the_pipeline() -> None:
                 imported.extend(alias.name for alias in node.names)
 
     assert not any(name.startswith(blocked) for name in imported)
+
+
+def test_static_bytes_reads_every_served_asset_through_importlib_resources() -> None:
+    on_disk = Path("src/pycartograph/view/static")
+    names = (
+        "index.html",
+        "app.js",
+        "fonts/familjen-grotesk-400.woff2",
+        "fonts/familjen-grotesk-600.woff2",
+    )
+    for name in names:
+        assert static_bytes(name) == (on_disk / name).read_bytes()
 
 
 def test_view_serves_the_page_and_only_the_given_file(tmp_path: Path) -> None:
