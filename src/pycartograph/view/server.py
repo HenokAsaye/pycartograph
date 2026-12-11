@@ -11,10 +11,10 @@ import json
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.resources import files
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-_STATIC = Path(__file__).resolve().parent / "static"
 _PAGES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
@@ -58,6 +58,18 @@ class Viewer:
         self._httpd.server_close()
         if self._thread is not None:
             self._thread.join(timeout=5)
+
+
+def static_bytes(name: str) -> bytes:
+    """Return the content of a static asset, such as ``"fonts/x.woff2"``.
+
+    Reads through :mod:`importlib.resources` rather than a ``__file__``-based
+    path, so this works the same way whether the package sits unpacked on
+    disk, inside a zip, or under another loader.
+    """
+
+    resource = files("pycartograph.view").joinpath("static", *name.split("/"))
+    return resource.read_bytes()
 
 
 def safe_source(root: Path | None, relative: str) -> Path | None:
@@ -109,7 +121,7 @@ def _handler(graph: Path | None, root: Path | None) -> type[BaseHTTPRequestHandl
                 self.send_error(404)
                 return
             name, content_type = page
-            self._send((_STATIC / name).read_bytes(), content_type)
+            self._send(static_bytes(name), content_type)
 
         def _send_source(self, relative: str) -> None:
             found = safe_source(root, relative)
