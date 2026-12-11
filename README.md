@@ -141,10 +141,5 @@ See [docs/learning_workflow.md](docs/learning_workflow.md) to learn how to use P
 
 ## Development
 
-```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
-pytest
-ruff check .
-```
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to set up a development environment, run the
+tests and lint/format checks, and the release process.
