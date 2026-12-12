@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from pycartograph import __version__
 from pycartograph.cli import app
 
 runner = CliRunner()
@@ -95,6 +96,14 @@ def test_a_bad_email_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
     assert result.exit_code == 1
     assert not (tmp_path / "home" / "pycartograph" / "config.json").exists()
+
+
+@pytest.mark.parametrize("flag", ["--version", "-V"])
+def test_version_prints_the_installed_version_and_exits(flag: str) -> None:
+    result = runner.invoke(app, [flag])
+
+    assert result.exit_code == 0
+    assert result.stdout.strip() == __version__
 
 
 def test_no_command_prints_help_when_nobody_is_at_the_terminal() -> None:

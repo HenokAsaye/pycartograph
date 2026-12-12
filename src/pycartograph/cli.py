@@ -13,6 +13,7 @@ from rich.prompt import Prompt
 from rich.status import Status
 from rich.table import Table
 
+from pycartograph import __version__
 from pycartograph.analysis import Impact, ImpactReport
 from pycartograph.project import (
     ChangedFile,
@@ -60,8 +61,26 @@ def main() -> None:
     app()
 
 
+def _print_version(value: bool) -> None:
+    if value:
+        console.print(__version__)
+        raise typer.Exit()
+
+
 @app.callback(invoke_without_command=True)
-def _start(ctx: typer.Context) -> None:
+def _start(
+    ctx: typer.Context,
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version",
+            "-V",
+            help="Print the installed version and exit.",
+            is_eager=True,
+            callback=_print_version,
+        ),
+    ] = False,
+) -> None:
     """Open the guided session when no command is given."""
 
     if ctx.invoked_subcommand is not None:
