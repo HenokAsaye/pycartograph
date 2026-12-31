@@ -42,31 +42,15 @@ pycartograph view --last
 
 `view` opens a local page in your browser that draws the graph: a tree on the left built from containment, and dependency edges that load lazily as you explore.
 
+![The viewer with one method selected: its callers and callees are highlighted, and a panel shows its signature, docstring, and source](https://raw.githubusercontent.com/HenokAsaye/pycartograph/main/docs/images/viewer-symbol.png)
+
 See what a change can reach, between any two revisions:
 
 ```bash
 pycartograph impact HEAD~1 HEAD
 ```
 
-```
-╭─ Change ─────────────────────────────────────╮
-│ henok <henok@example.com>                     │
-│ HEAD~1 → HEAD                                 │
-╰────────────────────────────────────────────────╯
-        Symbols the change can reach
-┌────────┬────────────┬───────────┬─────────┐
-│ Direct │ Transitive │ Uncertain │ Changed │
-├────────┼────────────┼───────────┼─────────┤
-│   2     │     5      │    1      │    1    │
-└────────┴────────────┴───────────┴─────────┘
-╭─ direct ─────────────────────────────────────╮
-│ src.billing::function::charge_customer        │
-│ reaches src.billing::function::apply_discount │
-│ CALLS  src.billing::function::charge_customer │
-│       → src.billing::function::apply_discount │
-│   src/billing.py:42  ast  resolved            │
-╰────────────────────────────────────────────────╯
-```
+![Terminal report: the changed file, counts of direct, transitive, and uncertain symbols, and the call path behind each result](https://raw.githubusercontent.com/HenokAsaye/pycartograph/main/docs/images/impact-report.png)
 
 Each result is marked `direct`, `transitive`, or `uncertain`. `uncertain` means the path crosses a candidate or unresolved edge — PyCartograph is telling you it isn't sure, not that the change is safe. A symbol that doesn't appear has no known impact in the model, which is also not proof the change is safe.
 
@@ -81,6 +65,10 @@ Write the impact graph as JSON instead of (or alongside) the text report:
 ```bash
 pycartograph impact HEAD~1 HEAD --json --graph impact-graph.json
 ```
+
+Open that file with `pycartograph view impact-graph.json` to see the change spread through the graph:
+
+![The viewer showing an impact graph: changed functions in red, direct impact in orange, transitive impact in yellow](https://raw.githubusercontent.com/HenokAsaye/pycartograph/main/docs/images/viewer-impact.png)
 
 List pull requests for your saved GitHub username, or re-open a repository you've scanned before:
 
