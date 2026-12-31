@@ -1,8 +1,8 @@
 # PyCartograph
 
 [![CI](https://github.com/HenokAsaye/pycartograph/actions/workflows/ci.yml/badge.svg)](https://github.com/HenokAsaye/pycartograph/actions/workflows/ci.yml)
-[![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)](pyproject.toml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://github.com/HenokAsaye/pycartograph/blob/main/pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/HenokAsaye/pycartograph/blob/main/LICENSE)
 
 PyCartograph reads a Python repository with `ast`, builds a typed program graph of its symbols, calls, and inheritance, and uses that graph to answer one question: if these lines change, what else can it reach? It never imports or executes the code it reads, so it is safe to point at a repository you don't fully trust yet.
 
@@ -101,7 +101,7 @@ pycartograph history
 - **`Project` facade** — the public entry point other code imports to do all of the above without going through the CLI.
 - **Viewer** — a local web page for exploring a graph JSON file and walking through an impact report hop by hop.
 
-See [docs/limitations.md](docs/limitations.md) for the Python constructs the resolver and graph builder do not (yet) resolve, and how each one shows up in results.
+See [docs/limitations.md](https://github.com/HenokAsaye/pycartograph/blob/main/docs/limitations.md) for the Python constructs the resolver and graph builder do not (yet) resolve, and how each one shows up in results.
 
 ## Using it as a library
 
@@ -137,9 +137,9 @@ src/pycartograph/
 └── cli.py              Command-line interface
 ```
 
-See [docs/learning_workflow.md](docs/learning_workflow.md) to learn how to use PyCartograph on an unfamiliar repository. For the stage contracts and dependency rules see [docs/architecture.md](docs/architecture.md).
+See [docs/learning_workflow.md](https://github.com/HenokAsaye/pycartograph/blob/main/docs/learning_workflow.md) to learn how to use PyCartograph on an unfamiliar repository. For the stage contracts and dependency rules see [docs/architecture.md](https://github.com/HenokAsaye/pycartograph/blob/main/docs/architecture.md).
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how to set up a development environment, run the
+See [CONTRIBUTING.md](https://github.com/HenokAsaye/pycartograph/blob/main/CONTRIBUTING.md) for how to set up a development environment, run the
 tests and lint/format checks, and the release process.
