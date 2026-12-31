@@ -64,7 +64,7 @@ fallback-version = "0.0.0"
 local_scheme = "no-local-version"
 
 [tool.hatch.build.targets.sdist]
-exclude = ["docs/*.docx"]
+exclude = ["docs/*.docx", "docs/images"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pycartograph"]
